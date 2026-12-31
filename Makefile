@@ -15,10 +15,11 @@ BIN_DIR := bin
 DIST_DIR := dist
 PREFIX ?= $(HOME)/.foxeditor/bin
 CLIENT_OUTPUT ?= $(DIST_DIR)/FoxEditorAgent.xcframework
+HOMEBREW_FORMULA ?= $(DIST_DIR)/foxeditor-agent.rb
 
 PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 
-.PHONY: help build cross dist install test test-race vet fmt fmt-check check clean run client client-tools $(PLATFORMS)
+.PHONY: help build cross dist homebrew-formula install test test-race vet fmt fmt-check check clean run client client-tools $(PLATFORMS)
 
 help:
 	@echo "FoxEditor Agent $(VERSION)"
@@ -26,7 +27,8 @@ help:
 	@echo "Targets:"
 	@echo "  build        Build the agent for the current platform into $(BIN_DIR)/$(BINARY)"
 	@echo "  cross        Cross-compile all four targets into $(DIST_DIR)/"
-	@echo "  dist         Build cross-platform release archives and .sha256 files"
+	@echo "  dist         Build cross-platform release archives, checksums and the Homebrew formula"
+	@echo "  homebrew-formula Render $(HOMEBREW_FORMULA) from $(DIST_DIR)/SHA256SUMS"
 	@echo "  test         Run all Go tests"
 	@echo "  test-race    Run tests with the race detector (current platform)"
 	@echo "  vet          Run go vet"
@@ -86,6 +88,13 @@ dist: cross
 	printf '%s\n' "$(VERSION)" > VERSION; \
 	cat *.tar.gz.sha256 > SHA256SUMS; \
 	echo "Release archives written to $(DIST_DIR)/"
+	./scripts/render-homebrew-formula.sh "$(VERSION)" "$(DIST_DIR)/SHA256SUMS" > "$(HOMEBREW_FORMULA)"
+	@echo "Homebrew formula written to $(HOMEBREW_FORMULA)"
+
+homebrew-formula:
+	@test -f "$(DIST_DIR)/SHA256SUMS" || { echo "error: $(DIST_DIR)/SHA256SUMS not found; run make dist first" >&2; exit 1; }
+	./scripts/render-homebrew-formula.sh "$(VERSION)" "$(DIST_DIR)/SHA256SUMS" > "$(HOMEBREW_FORMULA)"
+	@echo "Homebrew formula written to $(HOMEBREW_FORMULA)"
 
 test:
 	$(GO) test ./... -count=1

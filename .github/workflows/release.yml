@@ -31,6 +31,7 @@ jobs:
             gh release upload "$tag" \
               dist/foxeditor-agent-*.tar.gz \
               dist/foxeditor-agent-*.tar.gz.sha256 \
+              dist/foxeditor-agent.rb \
               dist/VERSION \
               dist/SHA256SUMS \
               --clobber
@@ -38,6 +39,7 @@ jobs:
             gh release create "$tag" \
               dist/foxeditor-agent-*.tar.gz \
               dist/foxeditor-agent-*.tar.gz.sha256 \
+              dist/foxeditor-agent.rb \
               dist/VERSION \
               dist/SHA256SUMS \
               --title "$tag" \

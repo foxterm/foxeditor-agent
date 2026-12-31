@@ -129,4 +129,3 @@ func DefaultErrorMessage(code string) string {
 	}
 	return "An unknown error occurred."
 }
-

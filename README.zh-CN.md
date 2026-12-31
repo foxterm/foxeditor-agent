@@ -80,6 +80,26 @@ curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/script
 
 Release 或预编译二进制安装不需要 Go 工具链。全新安装会输出连接信息；后续执行会保留已有配置，可用 `foxeditor-agent token` 查看连接信息。
 
+### Homebrew
+
+Homebrew 通过自定义 Tap `foxterm/homebrew-tap` 复用预编译 Release 归档。Tap 被 Release 填充后，可直接执行：
+
+```bash
+brew install foxterm/tap/foxeditor-agent
+```
+
+该命令会自动添加 Tap，并且只信任这个 Formula。Homebrew 6 及以上要求第三方 Tap 显式信任。若想使用短命令 `brew install foxeditor-agent`，请先添加并信任 Formula：
+
+```bash
+brew tap foxterm/tap
+brew trust --formula foxterm/tap/foxeditor-agent
+brew install foxeditor-agent
+```
+
+`foxterm/homebrew-tap` 通过自己的 GitHub Actions 工作流从最新 Release 同步 Formula，见 [Homebrew Tap](#homebrew-tap)。若既没有 Tap 也不做 trust，则只有 Formula 被 `homebrew-core` 收录后，裸 `brew install foxeditor-agent` 才能工作；本项目目前不提供 core Formula。
+
+Formula 只会把二进制安装到 Homebrew 的 `bin` 目录，不会创建或启动服务。安装后请执行 `foxeditor-agent token`，再执行 `foxeditor-agent start`（或 `foxeditor-agent service install`）。
+
 ### 从源码构建并运行
 
 ```bash
@@ -859,18 +879,32 @@ dist/foxeditor-agent-linux-amd64
 dist/foxeditor-agent-linux-arm64
 ```
 
-`make dist` 还会为每个目标生成 `foxeditor-agent-<os>-<arch>.tar.gz`、对应的 `.sha256`、`VERSION` 与 `SHA256SUMS`。可以设置 `VERSION`、`COMMIT`、`BUILD_DATE` 覆盖嵌入元数据。所有构建均使用 `CGO_ENABLED=0`；Go 版本与依赖固定在 `go.mod`/`go.sum`。
+`make dist` 还会为每个目标生成 `foxeditor-agent-<os>-<arch>.tar.gz`、对应的 `.sha256`、`VERSION`、`SHA256SUMS` 与 Homebrew Formula `foxeditor-agent.rb`。已有 `dist/SHA256SUMS` 时，可用 `make homebrew-formula` 重新生成 Formula。可以设置 `VERSION`、`COMMIT`、`BUILD_DATE` 覆盖嵌入元数据。所有构建均使用 `CGO_ENABLED=0`；Go 版本与依赖固定在 `go.mod`/`go.sum`。
 
 ### CI 与发布
 
 GitHub Actions 工作流位于 `.github/workflows/`：
 
 - `ci.yml` 在 Ubuntu 上构建并上传四平台发布归档；为加快构建，CI 中有意跳过测试。
-- `release.yml` 在推送 `v*` Tag 时运行：用 Tag 元数据构建全部发布归档，并创建包含归档、校验文件、`VERSION` 与 `SHA256SUMS` 的 GitHub Release；发布过程不运行测试。
+- `release.yml` 在推送 `v*` Tag 时运行：用 Tag 元数据构建全部发布归档，并创建包含归档、校验文件、`VERSION`、`SHA256SUMS` 与生成的 Homebrew Formula 的 GitHub Release；发布过程不运行测试。
 
 Go Mobile 客户端 XCFramework 通过 `make client` 在 macOS 本地构建，不包含在 Linux CI 工作流中。构建出的框架会提交到 `dist/FoxEditorAgent.xcframework`，因此 SwiftPM 使用方可以直接使用该 package。
 
-GitHub Actions 工作流当前会跳过测试；打 Tag 前请在本地运行 `make check` 与 `make test-race`。`bash -n scripts/install.sh` 也是一个快速本地检查。
+Release 任务会把生成的 Homebrew Formula 上传为 Release 资产；Tap 仓库随后从最新 Release 同步它。
+
+### Homebrew Tap
+
+Tap 位于 `foxterm/homebrew-tap`。它自己的 `.github/workflows/sync-formula.yml` 会从本仓库的最新 Release 下载 `foxeditor-agent.rb`，提交为 `Formula/foxeditor-agent.rb` 并推送更新。该工作流每 6 小时运行一次，也支持手动触发。Release 后可立即执行：
+
+```bash
+gh workflow run sync-formula.yml -R foxterm/homebrew-tap
+```
+
+不需要跨仓库 Token 或 Secret：Tap 工作流只使用自己仓库的 `GITHUB_TOKEN`，并且只读取本仓库的公开 Release 资产。前提是本仓库 Release 上传了生成的 `foxeditor-agent.rb` 资产，`make dist` 与 Release 任务已经会这样做。
+
+生成的 Formula 覆盖四个 Release 归档（`darwin-arm64`、`darwin-amd64`、`linux-arm64`、`linux-amd64`）及其 SHA-256 校验和。Homebrew 6 及以上要求第三方 Tap 显式信任，用户应执行 `brew install foxterm/tap/foxeditor-agent`，或依次执行 `brew tap foxterm/tap`、`brew trust --formula foxterm/tap/foxeditor-agent`、`brew install foxeditor-agent`。
+
+GitHub Actions 工作流当前会跳过测试；打 Tag 前请在本地运行 `make check` 与 `make test-race`。`bash -n scripts/install.sh` 与 `bash -n scripts/render-homebrew-formula.sh` 也是快速的本地检查。
 
 推送版本 Tag 即可发布：
 

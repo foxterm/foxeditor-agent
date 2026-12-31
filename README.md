@@ -80,6 +80,26 @@ For a release install, the installer detects macOS/Linux and amd64/arm64, downlo
 
 No Go toolchain is required for a release or prebuilt-binary install. A fresh install prints the connection details; later runs keep the existing configuration, which can be displayed with `foxeditor-agent token`.
 
+### Homebrew
+
+Homebrew installation uses the prebuilt release archives through the custom tap `foxterm/homebrew-tap`. After the tap has been populated by a release, install the formula directly:
+
+```bash
+brew install foxterm/tap/foxeditor-agent
+```
+
+That form taps the repository automatically and trusts only this formula. Homebrew 6 and newer requires explicit trust for third-party taps. To use the short form `brew install foxeditor-agent`, tap and trust the formula first:
+
+```bash
+brew tap foxterm/tap
+brew trust --formula foxterm/tap/foxeditor-agent
+brew install foxeditor-agent
+```
+
+The `foxterm/homebrew-tap` repository syncs `Formula/foxeditor-agent.rb` from the latest release with its own GitHub Actions workflow; see [Homebrew tap](#homebrew-tap). A bare `brew install foxeditor-agent` with no tap or trust is only possible if the formula is accepted into `homebrew-core`, which this project does not currently provide.
+
+The formula installs the binary into Homebrew's `bin` directory and does not create or start a service. Run `foxeditor-agent token` and then `foxeditor-agent start` (or `foxeditor-agent service install`) after installation.
+
 ### Build and run from source
 
 ```bash
@@ -860,18 +880,32 @@ dist/foxeditor-agent-linux-amd64
 dist/foxeditor-agent-linux-arm64
 ```
 
-`make dist` additionally produces `foxeditor-agent-<os>-<arch>.tar.gz`, per-archive `.sha256` files, `VERSION` and `SHA256SUMS`. Set `VERSION`, `COMMIT` and `BUILD_DATE` to override embedded metadata. All builds use `CGO_ENABLED=0`; versions of Go and dependencies are pinned in `go.mod`/`go.sum`.
+`make dist` additionally produces `foxeditor-agent-<os>-<arch>.tar.gz`, per-archive `.sha256` files, `VERSION`, `SHA256SUMS` and the Homebrew formula `foxeditor-agent.rb`. Run `make homebrew-formula` to regenerate the formula from an existing `dist/SHA256SUMS`. Set `VERSION`, `COMMIT` and `BUILD_DATE` to override embedded metadata. All builds use `CGO_ENABLED=0`; versions of Go and dependencies are pinned in `go.mod`/`go.sum`.
 
 ### CI and releases
 
 GitHub Actions workflows live in `.github/workflows/`:
 
 - `ci.yml` builds and uploads the four-platform release archives on Ubuntu. Tests are intentionally skipped in CI for speed.
-- `release.yml` runs on tags matching `v*`, builds all release archives with metadata from the tag, and publishes a GitHub Release with the archives, checksums, `VERSION` and `SHA256SUMS`. It publishes without running the test suite.
+- `release.yml` runs on tags matching `v*`, builds all release archives with metadata from the tag, and publishes a GitHub Release with the archives, checksums, `VERSION`, `SHA256SUMS` and the generated Homebrew formula. It publishes without running the test suite.
 
 The Go Mobile client XCFramework is built locally on macOS with `make client`; it is not part of the Linux CI workflow. The built framework is committed under `dist/FoxEditorAgent.xcframework` so SwiftPM consumers can use the package directly.
 
-The GitHub Actions workflows currently skip tests; run `make check` and `make test-race` locally before tagging a release. `bash -n scripts/install.sh` is also a quick local check.
+The release workflow also uploads the generated Homebrew formula as a release asset; the tap repository syncs it from the latest release.
+
+### Homebrew tap
+
+The Homebrew tap lives in `foxterm/homebrew-tap`. Its `.github/workflows/sync-formula.yml` workflow downloads `foxeditor-agent.rb` from the latest release of this repository, commits it as `Formula/foxeditor-agent.rb`, and pushes the update. It runs every six hours and on manual dispatch. Trigger it immediately after a release with:
+
+```bash
+gh workflow run sync-formula.yml -R foxterm/homebrew-tap
+```
+
+No cross-repository token or secret is required: the tap workflow uses its own repository's `GITHUB_TOKEN` and reads public release assets from this repository. The release workflow must upload the generated `foxeditor-agent.rb` asset, which `make dist` and the release job already do.
+
+The generated formula targets all four release archives (`darwin-arm64`, `darwin-amd64`, `linux-arm64`, `linux-amd64`) with their SHA-256 checksums. Homebrew 6 and newer requires explicit trust for third-party taps, so users should install with `brew install foxterm/tap/foxeditor-agent`, or run `brew tap foxterm/tap`, `brew trust --formula foxterm/tap/foxeditor-agent`, and then `brew install foxeditor-agent`.
+
+The GitHub Actions workflows currently skip tests; run `make check` and `make test-race` locally before tagging a release. `bash -n scripts/install.sh` and `bash -n scripts/render-homebrew-formula.sh` are also quick local checks.
 
 Publish a release by pushing a version tag:
 

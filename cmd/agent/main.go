@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime"
 	"strings"
@@ -603,11 +604,41 @@ func runService(args []string, stdout, stderr io.Writer) int {
 	return 2
 }
 
+// runServiceWithSudo re-executes a Linux service install/uninstall through
+// sudo using the absolute binary path. This avoids two common failures: sudo
+// resets PATH, so a user-local foxeditor-agent is not found, and the Linux
+// systemd service requires root.
+func runServiceWithSudo(args []string, stdout, stderr io.Writer) int {
+	executable, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(stderr, "failed to locate the foxeditor-agent executable: %v\n", err)
+		return 1
+	}
+	sudo, err := exec.LookPath("sudo")
+	if err != nil {
+		fmt.Fprintf(stderr, "failed to %s service: the Linux system service requires root; run as root: %s service %s\n", args[0], executable, args[0])
+		return 1
+	}
+	command := exec.Command(sudo, "--", executable, "service", args[0])
+	command.Stdin = os.Stdin
+	command.Stdout = stdout
+	command.Stderr = stderr
+	if err := command.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		fmt.Fprintf(stderr, "failed to run sudo: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
 // printServiceUsage prints help for the service subcommands.
 func printServiceUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage: foxeditor-agent service <install|uninstall|status>
 
 macOS:  ~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist (run as the desktop user)
-Linux:  /etc/systemd/system/foxeditor-agent.service (run with sudo)
+Linux:  /etc/systemd/system/foxeditor-agent.service (sudo is requested automatically; if invoking sudo manually, pass the absolute binary path)
 `)
 }

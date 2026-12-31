@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,5 +101,29 @@ func TestConnectionURI(t *testing.T) {
 	uri := connectionURI(&config.Config{Host: "::1", Port: 58920, Token: "fxe_abc"})
 	if uri != "foxeditor://connect?host=%3A%3A1&port=58920&token=fxe_abc" {
 		t.Fatalf("IPv6 URI escaping is wrong: %s", uri)
+	}
+}
+
+// TestRunServiceWithSudoUsesAbsolutePath verifies that Linux service
+// elevation passes the absolute executable path to sudo, so sudo's PATH reset
+// cannot hide a user-local foxeditor-agent install.
+func TestRunServiceWithSudoUsesAbsolutePath(t *testing.T) {
+	binDir := t.TempDir()
+	sudoPath := filepath.Join(binDir, "sudo")
+	if err := os.WriteFile(sudoPath, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o755); err != nil {
+		t.Fatalf("write fake sudo: %v", err)
+	}
+	t.Setenv("PATH", binDir)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runServiceWithSudo([]string{"install"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runServiceWithSudo exit=%d stderr=%q", code, stderr.String())
+	}
+	args := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(args) != 4 || args[0] != "--" || args[1] != executable || args[2] != "service" || args[3] != "install" {
+		t.Fatalf("unexpected sudo arguments: %q", args)
 	}
 }

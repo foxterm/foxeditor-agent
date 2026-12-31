@@ -331,7 +331,7 @@ func xmlEscape(value string) string {
 // fail immediately.
 func (m *Manager) installSystemd() (string, error) {
 	if os.Geteuid() != 0 {
-		return "", errors.New("the Linux system service requires root; run service install with sudo")
+		return "", fmt.Errorf("the Linux system service requires root; run: sudo %q service install", m.Executable)
 	}
 	systemctl, err := exec.LookPath("systemctl")
 	if err != nil {
@@ -363,7 +363,7 @@ func (m *Manager) installSystemd() (string, error) {
 // idempotent.
 func (m *Manager) uninstallSystemd() error {
 	if os.Geteuid() != 0 {
-		return errors.New("the Linux system service requires root; run service uninstall with sudo")
+		return fmt.Errorf("the Linux system service requires root; run: sudo %q service uninstall", m.Executable)
 	}
 	systemctl, err := exec.LookPath("systemctl")
 	if err != nil {

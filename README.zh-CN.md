@@ -751,14 +751,15 @@ foxeditor-agent service uninstall
 ### Linux
 
 ```bash
-sudo foxeditor-agent service install
+foxeditor-agent service install
 foxeditor-agent service status
-sudo foxeditor-agent service uninstall
+foxeditor-agent service uninstall
 ```
 
 - 单元路径：`/etc/systemd/system/foxeditor-agent.service`。
 - Documentation：`https://github.com/foxterm/foxeditor-agent`。
-- 通过 `sudo` 调用时，服务以 `SUDO_USER` 身份、该用户的主目录和主组运行；直接以 root 调用则以 root 运行——除非确有必要，否则不要这样做。
+- `service install` 与 `service uninstall` 会自动使用二进制的绝对路径通过 `sudo` 重新执行。若手动调用 `sudo`，请传递绝对路径（`sudo "$(command -v foxeditor-agent)" service install`），因为 `sudo` 会重置 `PATH`，可能找不到安装在 `~/.foxeditor/bin` 下的用户级二进制。
+- 提权后的服务以 `SUDO_USER` 身份、该用户的主目录和主组运行；直接以 root 调用则以 root 运行——除非确有必要，否则不要这样做。一行安装脚本的 `--service` 模式已经使用绝对路径。
 - `Environment="HOME=<目标用户主目录>"` 保证读取正确的 `~/.foxeditor/agent.json`。
 - ExecStart：`<Agent 绝对路径> start`；`Restart=on-failure`；`RestartSec=3`；`LimitNOFILE=65536`。
 - 安装写入单元后执行 `systemctl daemon-reload` 与 `systemctl enable --now foxeditor-agent.service`；失败时会回滚单元文件。
@@ -1000,6 +1001,7 @@ foxeditor-agent/
 - **局域网证书校验失败**：证书为自签，不受系统根信任；客户端可使用 mDNS TXT 中的 SHA-256 指纹固定证书。没有指纹时仍必须通过 Token 双向握手。
 - **macOS 服务启动失败**：不要加 `sudo`，确认已登录图形会话，并查看 `~/.foxeditor/logs/agent.err.log`。
 - **Linux 服务启动失败**：运行 `sudo journalctl -u foxeditor-agent -n 100 --no-pager`，确认单元中的二进制路径仍然存在且调用用户有权限访问。
+- **`sudo foxeditor-agent` 提示 command not found**：`sudo` 会重置 `PATH`。请直接运行 `foxeditor-agent service install`（程序会以绝对路径自动通过 sudo 重新执行），或执行 `sudo "$(command -v foxeditor-agent)" service install`。
 - **arm64 上的 clangd**：官方归档只有 x86_64。macOS 安装 Xcode Command Line Tools 或 `brew install llvm`；Linux 用系统包管理器安装 `clangd`。`lsp install cpp` 会检测并包装可用二进制。
 - **运行中执行了 `token --rotate`**：Agent 会从 `agent.json` 重新加载新 Token，并用旧 Token 认证的会话会被关闭。现有客户端 Session 会收到 `OnClosed`（不会用失效 Token 自动重连）；请用新 Token 创建新的 Session。
 - **文件系统操作返回 `outside_workspace`**：符号链接或 `..` 组件解析后位于工作区外。请选择正确的工作区根目录，或改用工作区内路径。

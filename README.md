@@ -752,14 +752,15 @@ foxeditor-agent service uninstall
 ### Linux
 
 ```bash
-sudo foxeditor-agent service install
+foxeditor-agent service install
 foxeditor-agent service status
-sudo foxeditor-agent service uninstall
+foxeditor-agent service uninstall
 ```
 
 - Unit path: `/etc/systemd/system/foxeditor-agent.service`.
 - Documentation: `https://github.com/foxterm/foxeditor-agent`.
-- When invoked through `sudo`, the service runs as `SUDO_USER` with that user's home and primary group. If invoked directly as root, it runs as root — avoid that unless you intend it.
+- `service install` and `service uninstall` automatically re-execute themselves through `sudo` using the binary's absolute path. If you invoke `sudo` manually, pass the absolute path (`sudo "$(command -v foxeditor-agent)" service install`), because `sudo` resets `PATH` and may not see a user-local install under `~/.foxeditor/bin`.
+- The elevated service runs as `SUDO_USER` with that user's home and primary group. If invoked directly as root, it runs as root — avoid that unless you intend it. The one-line installer's `--service` mode already uses the absolute path.
 - `Environment="HOME=<target home>"` ensures `~/.foxeditor/agent.json` is the correct user's configuration.
 - ExecStart: `<absolute agent path> start`; `Restart=on-failure`; `RestartSec=3`; `LimitNOFILE=65536`.
 - Install writes the unit, runs `systemctl daemon-reload`, then `systemctl enable --now foxeditor-agent.service`; a failure rolls back the unit file.
@@ -995,6 +996,7 @@ foxeditor-agent/
 - **TLS certificate errors on LAN**: the LAN certificate is self-signed and not trusted by system roots; clients must pin the SHA-256 fingerprint returned by authenticated discovery.
 - **macOS service fails to start**: run `foxeditor-agent service install` without `sudo`, make sure you are logged into the GUI session, and inspect `~/.foxeditor/logs/agent.err.log`.
 - **Linux service fails to start**: run `sudo journalctl -u foxeditor-agent -n 100 --no-pager`; make sure the binary path in the unit still exists and the invoking user has access to it.
+- **`sudo foxeditor-agent` says command not found**: `sudo` resets `PATH`. Run `foxeditor-agent service install` (it re-executes itself with sudo using the absolute path) or run `sudo "$(command -v foxeditor-agent)" service install`.
 - **clangd on arm64**: official upstream archives are x86_64-only. Install Xcode Command Line Tools or `brew install llvm` on macOS; install `clangd` with your package manager on Linux. `lsp install cpp` detects and wraps the available binary.
 - **Token rotated while the agent is running**: the agent reloads the new token from `agent.json` and closes sessions authenticated with the old token. Existing client Sessions receive `OnClosed` (they do not reconnect with an invalidated token); create a new Session with the new token.
 - **Filesystem operation rejected with `outside_workspace`**: a symlink or `..` component resolves outside the requested workspace. Choose the correct workspace root or use a path inside it.

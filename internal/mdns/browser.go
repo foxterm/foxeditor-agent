@@ -110,51 +110,7 @@ func Browse(ctx context.Context, timeout time.Duration, opts Options) ([]Endpoin
 		if err := message.Unpack(payload); err != nil || !message.Header.Response {
 			continue
 		}
-		records := make([]dnsmessage.Resource, 0, len(message.Answers)+len(message.Additionals))
-		records = append(records, message.Answers...)
-		records = append(records, message.Additionals...)
-		for _, record := range records {
-			name := record.Header.Name.String()
-			switch body := record.Body.(type) {
-			case *dnsmessage.PTRResource:
-				if name != ServiceFQDN {
-					continue
-				}
-				instanceName := body.PTR.String()
-				if instanceName == "" {
-					continue
-				}
-				state, ok := instances[instanceName]
-				if !ok {
-					state = &browsedInstance{instanceFQDN: instanceName}
-					instances[instanceName] = state
-				}
-				if source != nil {
-					state.sourceIP = source.IP
-				}
-			case *dnsmessage.SRVResource:
-				state, ok := instances[name]
-				if !ok {
-					state = &browsedInstance{instanceFQDN: name}
-					instances[name] = state
-				}
-				state.host = body.Target.String()
-				state.port = int(body.Port)
-				if source != nil {
-					state.sourceIP = source.IP
-				}
-			case *dnsmessage.TXTResource:
-				state, ok := instances[name]
-				if !ok {
-					state = &browsedInstance{instanceFQDN: name}
-					instances[name] = state
-				}
-				state.txt = parseTXT(body.TXT)
-			case *dnsmessage.AResource:
-				ip := net.IPv4(body.A[0], body.A[1], body.A[2], body.A[3])
-				hostIPs[name] = uniqueIPs(append(hostIPs[name], ip))
-			}
-		}
+		processBrowseMessage(&message, source, instances, hostIPs)
 		followUps()
 	}
 	endpoints := make([]Endpoint, 0, len(instances))
@@ -186,4 +142,71 @@ func Browse(ctx context.Context, timeout time.Duration, opts Options) ([]Endpoin
 		return endpoints[i].Instance < endpoints[j].Instance
 	})
 	return endpoints, nil
+}
+
+// processBrowseMessage merges records from one mDNS response into the browse
+// state. The mDNS port is shared with other services on the host, so only
+// records for the FoxEditor service type are considered.
+func processBrowseMessage(message *dnsmessage.Message, source *net.UDPAddr, instances map[string]*browsedInstance, hostIPs map[string][]net.IP) {
+	records := make([]dnsmessage.Resource, 0, len(message.Answers)+len(message.Additionals))
+	records = append(records, message.Answers...)
+	records = append(records, message.Additionals...)
+	for _, record := range records {
+		name := record.Header.Name.String()
+		switch body := record.Body.(type) {
+		case *dnsmessage.PTRResource:
+			if !strings.EqualFold(name, ServiceFQDN) {
+				continue
+			}
+			instanceName := body.PTR.String()
+			if !isServiceInstanceName(instanceName) {
+				continue
+			}
+			state, ok := instances[instanceName]
+			if !ok {
+				state = &browsedInstance{instanceFQDN: instanceName}
+				instances[instanceName] = state
+			}
+			if source != nil {
+				state.sourceIP = source.IP
+			}
+		case *dnsmessage.SRVResource:
+			if !isServiceInstanceName(name) {
+				continue
+			}
+			state, ok := instances[name]
+			if !ok {
+				state = &browsedInstance{instanceFQDN: name}
+				instances[name] = state
+			}
+			state.host = body.Target.String()
+			state.port = int(body.Port)
+			if source != nil {
+				state.sourceIP = source.IP
+			}
+		case *dnsmessage.TXTResource:
+			if !isServiceInstanceName(name) {
+				continue
+			}
+			state, ok := instances[name]
+			if !ok {
+				state = &browsedInstance{instanceFQDN: name}
+				instances[name] = state
+			}
+			state.txt = parseTXT(body.TXT)
+		case *dnsmessage.AResource:
+			ip := net.IPv4(body.A[0], body.A[1], body.A[2], body.A[3])
+			hostIPs[name] = uniqueIPs(append(hostIPs[name], ip))
+		}
+	}
+}
+
+// isServiceInstanceName reports whether name is an instance name below the
+// FoxEditor service type, such as FoxEditor-x._foxeditor._udp.local.
+func isServiceInstanceName(name string) bool {
+	suffix := "." + ServiceFQDN
+	if len(name) <= len(suffix) {
+		return false
+	}
+	return strings.EqualFold(name[len(name)-len(suffix):], suffix)
 }

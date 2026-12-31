@@ -105,7 +105,7 @@ func (s *Session) RunTask(options *TaskOptions) (*TaskInfo, error) {
 		}
 		argsPtr = &args
 	}
-	payload, err := jsonPayload(struct {
+	requestPayload := struct {
 		Command string            `json:"command"`
 		Args    *[]string         `json:"args,omitempty"`
 		Shell   string            `json:"shell,omitempty"`
@@ -117,22 +117,15 @@ func (s *Session) RunTask(options *TaskOptions) (*TaskInfo, error) {
 		Shell:   options.Shell,
 		Cwd:     options.Cwd,
 		Env:     options.Env.snapshot(),
-	})
-	if err != nil {
-		return nil, err
 	}
-	response, err := s.doRequest(&RequestOptions{
+	var wire taskInfoWire
+	if err := s.doRequestTyped(&RequestOptions{
 		Channel:       protocol.ChannelTask,
 		Action:        "run",
 		SessionID:     options.SessionID,
 		WorkspaceRoot: options.WorkspaceRoot,
-		PayloadJSON:   payload,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var wire taskInfoWire
-	if err := decodeResult(response, &wire); err != nil {
+		payload:       requestPayload,
+	}, &wire); err != nil {
 		return nil, err
 	}
 	return &TaskInfo{
@@ -152,30 +145,22 @@ func (s *Session) CancelTask(sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
 	}
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelTask,
-		Action:      "cancel",
-		SessionID:   sessionID,
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return err
-	}
-	return responseError(response)
+	return s.doRequestTyped(&RequestOptions{
+		Channel:   protocol.ChannelTask,
+		Action:    "cancel",
+		SessionID: sessionID,
+		payload:   struct{}{},
+	}, nil)
 }
 
 // ListTasks returns the tasks owned by this connection.
 func (s *Session) ListTasks() (*TaskList, error) {
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelTask,
-		Action:      "list",
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
 	var wire taskListWire
-	if err := decodeResult(response, &wire); err != nil {
+	if err := s.doRequestTyped(&RequestOptions{
+		Channel: protocol.ChannelTask,
+		Action:  "list",
+		payload: struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	result := &TaskList{tasks: make([]TaskInfo, len(wire.Tasks))}

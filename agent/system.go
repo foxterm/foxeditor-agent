@@ -73,16 +73,12 @@ func cloneHostInfo(info *HostInfo) *HostInfo {
 //
 // The returned value is also cached for subsequent Host calls.
 func (s *Session) Info() (*HostInfo, error) {
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelSystem,
-		Action:      "info",
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
 	var wire wireHostInfo
-	if err := decodeResult(response, &wire); err != nil {
+	if err := s.doRequestTyped(&RequestOptions{
+		Channel: protocol.ChannelSystem,
+		Action:  "info",
+		payload: struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	info := hostInfoFromWire(wire)
@@ -92,18 +88,14 @@ func (s *Session) Info() (*HostInfo, error) {
 
 // Features requests the current feature switch map from the agent.
 func (s *Session) Features() (*FeatureSet, error) {
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelSystem,
-		Action:      "features",
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
 	var wire struct {
 		Features map[string]bool `json:"features"`
 	}
-	if err := decodeResult(response, &wire); err != nil {
+	if err := s.doRequestTyped(&RequestOptions{
+		Channel: protocol.ChannelSystem,
+		Action:  "features",
+		payload: struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	return featureSetFromMap(wire.Features), nil
@@ -111,18 +103,14 @@ func (s *Session) Features() (*FeatureSet, error) {
 
 // Ping sends a system/ping request and returns the agent's current UTC time.
 func (s *Session) Ping() (*PingResult, error) {
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelSystem,
-		Action:      "ping",
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
 	var wire struct {
 		Time string `json:"time"`
 	}
-	if err := decodeResult(response, &wire); err != nil {
+	if err := s.doRequestTyped(&RequestOptions{
+		Channel: protocol.ChannelSystem,
+		Action:  "ping",
+		payload: struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	return &PingResult{Time: wire.Time}, nil
@@ -140,9 +128,9 @@ type DoctorReport struct {
 // stable while allowing Swift or Go callers to decode the fields they need.
 func (s *Session) Doctor() (*DoctorReport, error) {
 	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelSystem,
-		Action:      "doctor",
-		PayloadJSON: "{}",
+		Channel: protocol.ChannelSystem,
+		Action:  "doctor",
+		payload: struct{}{},
 	})
 	if err != nil {
 		return nil, err

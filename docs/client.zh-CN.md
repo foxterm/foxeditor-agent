@@ -52,6 +52,8 @@ dist/FoxEditorAgent.xcframework
    如果 gobind 报告导出的方法或字段被跳过，脚本也会失败。
 6. 应用最低部署目标（默认 iOS 14.0 与 macOS 14.0）。
 
+绑定步骤还会移除符号表和调试信息（`-s -w`）、裁剪构建路径，并移除生成的 cgo 对象中已弃用的嵌入 Bitcode，在不改变导出 API 的前提下把 XCFramework 体积约减半。
+
 框架包含三个切片：
 
 | 切片 | 架构 |

@@ -556,7 +556,7 @@ make client-tools   # install gomobile/gobind matching mobilebuild/go.mod
 make client         # dist/FoxEditorAgent.xcframework
 ```
 
-The build script adds `GOBIN` to `PATH`, selects a full Xcode developer directory even when `xcode-select` points at CommandLineTools, verifies the Go Mobile tool versions, and only replaces the output after a successful build. The default minimum deployment targets are iOS 14.0 and macOS 14.0. Useful overrides include `FOXEDITOR_CLIENT_TARGETS`, `FOXEDITOR_CLIENT_OUTPUT`, `FOXEDITOR_CLIENT_PREFIX`, `FOXEDITOR_CLIENT_IOS_VERSION`, `FOXEDITOR_CLIENT_MACOS_VERSION` and `FOXEDITOR_CLIENT_VERBOSE=1`.
+The build script adds `GOBIN` to `PATH`, selects a full Xcode developer directory even when `xcode-select` points at CommandLineTools, verifies the Go Mobile tool versions, and only replaces the output after a successful build. The default minimum deployment targets are iOS 14.0 and macOS 14.0. Symbol tables and debug information are stripped, build paths are trimmed, and deprecated embedded Bitcode is removed, roughly halving the XCFramework size. Useful overrides include `FOXEDITOR_CLIENT_TARGETS`, `FOXEDITOR_CLIENT_OUTPUT`, `FOXEDITOR_CLIENT_PREFIX`, `FOXEDITOR_CLIENT_IOS_VERSION`, `FOXEDITOR_CLIENT_MACOS_VERSION` and `FOXEDITOR_CLIENT_VERBOSE=1`.
 
 Add the XCFramework to the Xcode target under **Frameworks, Libraries, and Embedded Content** with **Do Not Embed** (it is a static library), then import it:
 

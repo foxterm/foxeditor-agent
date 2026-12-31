@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +42,19 @@ type wireEnvelope struct {
 	Payload       json.RawMessage `json:"payload"`
 }
 
+// requestEnvelope is the JSON shape of outgoing requests. Payload is either a
+// typed value for the generated Session methods or a json.RawMessage for raw
+// requests, letting json.Marshal write the payload directly into the message.
+type requestEnvelope struct {
+	ID            string `json:"id,omitempty"`
+	Channel       string `json:"channel"`
+	Action        string `json:"action"`
+	SessionID     string `json:"sessionId,omitempty"`
+	Language      string `json:"language,omitempty"`
+	WorkspaceRoot string `json:"workspaceRoot,omitempty"`
+	Payload       any    `json:"payload"`
+}
+
 // wireErrorObject is the structured error object used by responses and error
 // events.
 type wireErrorObject struct {
@@ -64,6 +78,17 @@ type dispatchItem struct {
 	reason string
 }
 
+const (
+	// eventQueueCompactThreshold is the number of consumed entries that triggers
+	// compaction of the live tail. Keeping it reasonably large avoids copying for
+	// small queues while bounding the wasted prefix.
+	eventQueueCompactThreshold = 1024
+	// eventQueueIdleCapacity bounds the backing array retained by an empty queue.
+	// Larger arrays are released so a burst cannot pin memory for the lifetime of
+	// the session.
+	eventQueueIdleCapacity = 1024
+)
+
 // eventQueue is an unbounded, ordered queue of events and close notifications.
 // It lets the WebSocket read loop proceed even when the application handler is
 // slow, preventing a callback that calls a synchronous Session method from
@@ -72,6 +97,7 @@ type eventQueue struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
 	items   []dispatchItem
+	head    int
 	stopped bool
 }
 
@@ -103,6 +129,7 @@ func (q *eventQueue) finish() {
 func (q *eventQueue) stop() {
 	q.mu.Lock()
 	q.items = nil
+	q.head = 0
 	q.stopped = true
 	q.cond.Broadcast()
 	q.mu.Unlock()
@@ -111,14 +138,38 @@ func (q *eventQueue) stop() {
 func (q *eventQueue) pop() (dispatchItem, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for len(q.items) == 0 && !q.stopped {
+	for q.head == len(q.items) && !q.stopped {
 		q.cond.Wait()
 	}
-	if len(q.items) == 0 {
+	if q.head == len(q.items) {
 		return dispatchItem{}, false
 	}
-	item := q.items[0]
-	q.items = q.items[1:]
+	item := q.items[q.head]
+	// Clear the consumed slot so the garbage collector can reclaim the event
+	// while the queue still owns its backing array.
+	q.items[q.head] = dispatchItem{}
+	q.head++
+	switch {
+	case q.head == len(q.items):
+		// Reuse the existing capacity instead of losing it with a reslice. This
+		// avoids a backing-array allocation for every event when the queue
+		// regularly becomes empty.
+		q.items = q.items[:0]
+		q.head = 0
+		if cap(q.items) > eventQueueIdleCapacity {
+			q.items = nil
+		}
+	case q.head >= eventQueueCompactThreshold && q.head*2 >= len(q.items):
+		// Compact when most of the backing array is consumed. Clear the tail
+		// after the overlapping copy so no stale event references remain.
+		remaining := len(q.items) - q.head
+		copy(q.items, q.items[q.head:])
+		for index := remaining; index < len(q.items); index++ {
+			q.items[index] = dispatchItem{}
+		}
+		q.items = q.items[:remaining]
+		q.head = 0
+	}
 	return item, true
 }
 
@@ -143,7 +194,7 @@ type Session struct {
 	writeMu sync.Mutex
 
 	pendingMu sync.Mutex
-	pending   map[string]chan *Response
+	pending   map[string]chan wireEnvelope
 
 	done      chan struct{}
 	doneOnce  sync.Once
@@ -174,7 +225,7 @@ func newSession(conn *websocket.Conn, endpoint Server, handler EventHandler) *Se
 		conn:            conn,
 		endpoint:        endpoint,
 		handler:         handler,
-		pending:         make(map[string]chan *Response),
+		pending:         make(map[string]chan wireEnvelope),
 		done:            make(chan struct{}),
 		readDone:        make(chan struct{}),
 		connectResultCh: make(chan connectResult, 1),
@@ -329,31 +380,8 @@ func (s *Session) handleResponse(env wireEnvelope) {
 	if !ok {
 		return
 	}
-
-	response := &Response{
-		RequestID:   env.ID,
-		Channel:     env.Channel,
-		Action:      env.Action,
-		SessionID:   env.SessionID,
-		PayloadJSON: string(env.Payload),
-	}
-	if len(env.Payload) == 0 {
-		response.ErrorMessage = "the agent returned an empty response"
-	} else {
-		var status wireStatus
-		if err := json.Unmarshal(env.Payload, &status); err != nil {
-			response.ErrorMessage = "invalid response payload: " + err.Error()
-		} else {
-			response.OK = status.OK
-			response.ErrorCode = status.Error.Code
-			response.ErrorMessage = status.Error.Message
-			if !response.OK && response.ErrorMessage == "" {
-				response.ErrorMessage = "The agent returned an error."
-			}
-		}
-	}
 	select {
-	case channel <- response:
+	case channel <- env:
 	default:
 	}
 }
@@ -541,62 +569,96 @@ func (s *Session) Request(options *RequestOptions) (*Response, error) {
 	return s.doRequest(options)
 }
 
+// doRequest sends a request and materializes the public Response. It is used
+// by Request and the modeless methods that expose raw protocol errors.
 func (s *Session) doRequest(options *RequestOptions) (*Response, error) {
+	envelope, err := s.sendRequest(options)
+	if err != nil {
+		return nil, err
+	}
+	return responseFromEnvelope(envelope), nil
+}
+
+// doRequestTyped sends a request and decodes the raw payload into dest. When
+// dest is nil the status is validated without decoding a result body.
+func (s *Session) doRequestTyped(options *RequestOptions, dest any) error {
+	envelope, err := s.sendRequest(options)
+	if err != nil {
+		return err
+	}
+	return decodeTypedResponse(envelope, dest)
+}
+
+// sendRequest validates options, encodes the request envelope and waits for
+// the correlated response envelope.
+func (s *Session) sendRequest(options *RequestOptions) (wireEnvelope, error) {
 	if s == nil || s.conn == nil || s.done == nil || s.pending == nil {
-		return nil, errors.New("session is not connected")
+		return wireEnvelope{}, errors.New("session is not connected")
 	}
 	if options == nil {
-		return nil, errors.New("request options must not be nil")
+		return wireEnvelope{}, errors.New("request options must not be nil")
 	}
 	channel := strings.TrimSpace(options.Channel)
 	action := strings.TrimSpace(options.Action)
 	if channel == "" {
-		return nil, errors.New("request channel must not be empty")
+		return wireEnvelope{}, errors.New("request channel must not be empty")
 	}
 	if action == "" {
-		return nil, errors.New("request action must not be empty")
+		return wireEnvelope{}, errors.New("request action must not be empty")
 	}
-	payload := strings.TrimSpace(options.PayloadJSON)
-	if payload == "" {
-		payload = "{}"
-	}
-	if !json.Valid([]byte(payload)) {
-		return nil, errors.New("request payload is not valid JSON")
+
+	var payload any
+	if options.payload != nil {
+		payload = options.payload
+	} else {
+		payloadJSON := strings.TrimSpace(options.PayloadJSON)
+		if payloadJSON == "" {
+			payloadJSON = "{}"
+		}
+		if !json.Valid([]byte(payloadJSON)) {
+			return wireEnvelope{}, errors.New("request payload is not valid JSON")
+		}
+		payload = json.RawMessage(payloadJSON)
 	}
 
 	select {
 	case <-s.done:
-		return nil, s.connectionError()
+		return wireEnvelope{}, s.connectionError()
 	default:
 	}
 
-	envelope := wireEnvelope{
+	envelope := requestEnvelope{
 		ID:            protocol.NewID(),
 		Channel:       channel,
 		Action:        action,
 		SessionID:     options.SessionID,
 		Language:      options.Language,
 		WorkspaceRoot: options.WorkspaceRoot,
-		Payload:       json.RawMessage(payload),
+		Payload:       payload,
 	}
 	data, err := json.Marshal(envelope)
 	if err != nil {
-		return nil, fmt.Errorf("failed to encode request: %w", err)
+		return wireEnvelope{}, fmt.Errorf("failed to encode request: %w", err)
 	}
+	return s.writeRequest(envelope.ID, data)
+}
 
-	responseChannel := make(chan *Response, 1)
+// writeRequest registers the request id, writes the encoded message and waits
+// for the correlated response envelope or a timeout.
+func (s *Session) writeRequest(id string, data []byte) (wireEnvelope, error) {
+	responseChannel := make(chan wireEnvelope, 1)
 	s.pendingMu.Lock()
 	select {
 	case <-s.done:
 		s.pendingMu.Unlock()
-		return nil, s.connectionError()
+		return wireEnvelope{}, s.connectionError()
 	default:
 	}
-	s.pending[envelope.ID] = responseChannel
+	s.pending[id] = responseChannel
 	s.pendingMu.Unlock()
 	defer func() {
 		s.pendingMu.Lock()
-		delete(s.pending, envelope.ID)
+		delete(s.pending, id)
 		s.pendingMu.Unlock()
 	}()
 
@@ -608,7 +670,7 @@ func (s *Session) doRequest(options *RequestOptions) (*Response, error) {
 	s.writeMu.Unlock()
 	if writeErr != nil {
 		_ = s.conn.Close()
-		return nil, fmt.Errorf("failed to send request: %w", writeErr)
+		return wireEnvelope{}, fmt.Errorf("failed to send request: %w", writeErr)
 	}
 
 	timeout := s.requestTimeout()
@@ -624,9 +686,94 @@ func (s *Session) doRequest(options *RequestOptions) (*Response, error) {
 	case response := <-responseChannel:
 		return response, nil
 	case <-s.done:
-		return nil, s.connectionError()
+		return wireEnvelope{}, s.connectionError()
 	case <-timeoutChannel:
-		return nil, fmt.Errorf("request timed out after %dms", timeout.Milliseconds())
+		return wireEnvelope{}, fmt.Errorf("request timed out after %dms", timeout.Milliseconds())
+	}
+}
+
+// responseFromEnvelope converts a raw response envelope into the public
+// Response type used by Request. Typed methods bypass this conversion so they
+// do not copy the payload into Response.PayloadJSON.
+func responseFromEnvelope(env wireEnvelope) *Response {
+	response := &Response{
+		RequestID:   env.ID,
+		Channel:     env.Channel,
+		Action:      env.Action,
+		SessionID:   env.SessionID,
+		PayloadJSON: string(env.Payload),
+	}
+	if len(env.Payload) == 0 {
+		response.ErrorMessage = "the agent returned an empty response"
+		return response
+	}
+	var status wireStatus
+	if err := json.Unmarshal(env.Payload, &status); err != nil {
+		response.ErrorMessage = "invalid response payload: " + err.Error()
+		return response
+	}
+	response.OK = status.OK
+	response.ErrorCode = status.Error.Code
+	response.ErrorMessage = status.Error.Message
+	if !response.OK && response.ErrorMessage == "" {
+		response.ErrorMessage = "The agent returned an error."
+	}
+	return response
+}
+
+// decodeTypedResponse validates the status in a raw response payload and
+// decodes the payload into dest directly from the received bytes.
+func decodeTypedResponse(env wireEnvelope, dest any) error {
+	if len(env.Payload) == 0 {
+		return errors.New("the agent returned an empty response")
+	}
+	// The agent emits successful responses as a compact JSON object with the
+	// status first. When that known shape is present, decode straight into dest
+	// and let the typed decoder validate the whole payload; this avoids a second
+	// scan of large payloads for status. Any other shape (including error
+	// responses and responses with a different key order) uses the full fallback
+	// below.
+	if dest != nil && hasLeadingOKTrue(env.Payload) {
+		if err := json.Unmarshal(env.Payload, dest); err != nil {
+			return fmt.Errorf("failed to decode agent response: %w", err)
+		}
+		return nil
+	}
+	var status wireStatus
+	if err := json.Unmarshal(env.Payload, &status); err != nil {
+		return errors.New("invalid response payload: " + err.Error())
+	}
+	if !status.OK {
+		message := status.Error.Message
+		if message == "" {
+			message = "The agent returned an error."
+		}
+		if status.Error.Code == "" {
+			return errors.New(message)
+		}
+		return &ProtocolError{Code: status.Error.Code, Message: message}
+	}
+	if dest == nil {
+		return nil
+	}
+	if err := json.Unmarshal(env.Payload, dest); err != nil {
+		return fmt.Errorf("failed to decode agent response: %w", err)
+	}
+	return nil
+}
+
+// hasLeadingOKTrue reports whether a compact response begins with a true ok
+// field followed by a valid JSON value boundary.
+func hasLeadingOKTrue(payload []byte) bool {
+	const prefix = `{"ok":true`
+	if !bytes.HasPrefix(payload, []byte(prefix)) || len(payload) == len(prefix) {
+		return false
+	}
+	switch payload[len(prefix)] {
+	case ',', '}', ' ', '\t', '\r', '\n':
+		return true
+	default:
+		return false
 	}
 }
 
@@ -646,27 +793,4 @@ func responseError(response *Response) error {
 		return errors.New(message)
 	}
 	return &ProtocolError{Code: response.ErrorCode, Message: message}
-}
-
-// decodeResult checks a response and unmarshals its payload into dest.
-func decodeResult(response *Response, dest any) error {
-	if err := responseError(response); err != nil {
-		return err
-	}
-	if dest == nil || response.PayloadJSON == "" {
-		return nil
-	}
-	if err := json.Unmarshal([]byte(response.PayloadJSON), dest); err != nil {
-		return fmt.Errorf("failed to decode agent response: %w", err)
-	}
-	return nil
-}
-
-// jsonPayload marshals a request value into a JSON payload string.
-func jsonPayload(value any) (string, error) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return "", fmt.Errorf("failed to encode request payload: %w", err)
-	}
-	return string(data), nil
 }

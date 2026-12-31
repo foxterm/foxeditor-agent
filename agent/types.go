@@ -74,6 +74,11 @@ type RequestOptions struct {
 	WorkspaceRoot string
 	// PayloadJSON is the channel-specific JSON payload. Empty means {}.
 	PayloadJSON string
+
+	// payload is the typed payload used by the generated Session methods. It
+	// takes precedence over PayloadJSON. The field is intentionally unexported
+	// so the public Go and gomobile API stays unchanged.
+	payload any
 }
 
 // HostInfo describes the agent host that answered a WebSocket connection.

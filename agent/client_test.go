@@ -57,7 +57,7 @@ func newClientTestServer(t *testing.T, configure func(*config.Config)) *httptest
 }
 
 // portFromURL extracts the TCP port from an http test server URL.
-func portFromURL(t *testing.T, raw string) int {
+func portFromURL(t testing.TB, raw string) int {
 	t.Helper()
 	parsed, err := url.Parse(raw)
 	if err != nil {

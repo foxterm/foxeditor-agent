@@ -124,18 +124,14 @@ func (s *Session) InstallLanguage(language, sessionID string) (*InstallResult, e
 	if strings.TrimSpace(language) == "" {
 		return nil, fmt.Errorf("language must not be empty")
 	}
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelInstaller,
-		Action:      "install",
-		SessionID:   sessionID,
-		Language:    language,
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
 	var wire installWire
-	if err := decodeResult(response, &wire); err != nil {
+	if err := s.doRequestTyped(&RequestOptions{
+		Channel:   protocol.ChannelInstaller,
+		Action:    "install",
+		SessionID: sessionID,
+		Language:  language,
+		payload:   struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	return &InstallResult{
@@ -151,17 +147,13 @@ func (s *Session) UninstallLanguage(language string) (*UninstallResult, error) {
 	if strings.TrimSpace(language) == "" {
 		return nil, fmt.Errorf("language must not be empty")
 	}
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelInstaller,
-		Action:      "uninstall",
-		Language:    language,
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
 	var wire uninstallWire
-	if err := decodeResult(response, &wire); err != nil {
+	if err := s.doRequestTyped(&RequestOptions{
+		Channel:  protocol.ChannelInstaller,
+		Action:   "uninstall",
+		Language: language,
+		payload:  struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	return &UninstallResult{
@@ -174,16 +166,12 @@ func (s *Session) UninstallLanguage(language string) (*UninstallResult, error) {
 // ListInstallerLanguages returns the installer registry and current status of
 // every supported language.
 func (s *Session) ListInstallerLanguages() (*InstallerList, error) {
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelInstaller,
-		Action:      "list",
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
 	var wire installerListWire
-	if err := decodeResult(response, &wire); err != nil {
+	if err := s.doRequestTyped(&RequestOptions{
+		Channel: protocol.ChannelInstaller,
+		Action:  "list",
+		payload: struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	result := &InstallerList{languages: make([]InstallerLanguage, len(wire.Languages))}

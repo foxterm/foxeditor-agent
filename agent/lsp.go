@@ -102,19 +102,15 @@ func (s *Session) StartLSP(workspaceRoot, language, sessionID string) (*LSPStart
 	if strings.TrimSpace(language) == "" {
 		return nil, fmt.Errorf("language must not be empty")
 	}
-	response, err := s.doRequest(&RequestOptions{
+	var wire lspStartWire
+	if err := s.doRequestTyped(&RequestOptions{
 		Channel:       protocol.ChannelLSP,
 		Action:        "start",
 		SessionID:     sessionID,
 		Language:      language,
 		WorkspaceRoot: workspaceRoot,
-		PayloadJSON:   "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
-	var wire lspStartWire
-	if err := decodeResult(response, &wire); err != nil {
+		payload:       struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	return &LSPStartResult{
@@ -141,16 +137,12 @@ func (s *Session) SendLSPMessage(sessionID, messageJSON string) error {
 	if !json.Valid([]byte(messageJSON)) {
 		return fmt.Errorf("LSP message must be valid JSON")
 	}
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelLSP,
-		Action:      "message",
-		SessionID:   sessionID,
-		PayloadJSON: messageJSON,
-	})
-	if err != nil {
-		return err
-	}
-	return responseError(response)
+	return s.doRequestTyped(&RequestOptions{
+		Channel:   protocol.ChannelLSP,
+		Action:    "message",
+		SessionID: sessionID,
+		payload:   json.RawMessage(messageJSON),
+	}, nil)
 }
 
 // StopLSP stops an LSP session and terminates its process group.
@@ -158,30 +150,22 @@ func (s *Session) StopLSP(sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
 	}
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelLSP,
-		Action:      "stop",
-		SessionID:   sessionID,
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return err
-	}
-	return responseError(response)
+	return s.doRequestTyped(&RequestOptions{
+		Channel:   protocol.ChannelLSP,
+		Action:    "stop",
+		SessionID: sessionID,
+		payload:   struct{}{},
+	}, nil)
 }
 
 // ListLSP returns the running LSP sessions for this connection.
 func (s *Session) ListLSP() (*LSPListResult, error) {
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelLSP,
-		Action:      "list",
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
 	var wire lspListWire
-	if err := decodeResult(response, &wire); err != nil {
+	if err := s.doRequestTyped(&RequestOptions{
+		Channel: protocol.ChannelLSP,
+		Action:  "list",
+		payload: struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	result := &LSPListResult{sessions: make([]LSPSessionInfo, len(wire.Sessions))}

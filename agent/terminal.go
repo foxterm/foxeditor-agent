@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/base64"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -109,7 +108,7 @@ func (s *Session) CreateTerminal(options *TerminalOptions) (*TerminalInfo, error
 		}
 		argsPtr = &args
 	}
-	payload, err := jsonPayload(struct {
+	requestPayload := struct {
 		Shell string            `json:"shell,omitempty"`
 		Args  *[]string         `json:"args,omitempty"`
 		Cwd   string            `json:"cwd,omitempty"`
@@ -123,22 +122,15 @@ func (s *Session) CreateTerminal(options *TerminalOptions) (*TerminalInfo, error
 		Env:   options.Env.snapshot(),
 		Cols:  options.Cols,
 		Rows:  options.Rows,
-	})
-	if err != nil {
-		return nil, err
 	}
-	response, err := s.doRequest(&RequestOptions{
+	var wire terminalInfoWire
+	if err := s.doRequestTyped(&RequestOptions{
 		Channel:       protocol.ChannelTerminal,
 		Action:        "create",
 		SessionID:     options.SessionID,
 		WorkspaceRoot: options.WorkspaceRoot,
-		PayloadJSON:   payload,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var wire terminalInfoWire
-	if err := decodeResult(response, &wire); err != nil {
+		payload:       requestPayload,
+	}, &wire); err != nil {
 		return nil, err
 	}
 	return &TerminalInfo{
@@ -158,23 +150,18 @@ func (s *Session) SendTerminalInput(sessionID string, data []byte) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
 	}
-	payload, err := jsonPayload(struct {
-		Data     string `json:"data"`
-		Encoding string `json:"encoding"`
-	}{Data: base64.StdEncoding.EncodeToString(data), Encoding: "base64"})
-	if err != nil {
-		return err
+	if data == nil {
+		data = []byte{}
 	}
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelTerminal,
-		Action:      "input",
-		SessionID:   sessionID,
-		PayloadJSON: payload,
-	})
-	if err != nil {
-		return err
-	}
-	return responseError(response)
+	return s.doRequestTyped(&RequestOptions{
+		Channel:   protocol.ChannelTerminal,
+		Action:    "input",
+		SessionID: sessionID,
+		payload: struct {
+			Data     []byte `json:"data"`
+			Encoding string `json:"encoding"`
+		}{Data: data, Encoding: "base64"},
+	}, nil)
 }
 
 // SendTerminalText writes UTF-8 text to a terminal session. Use
@@ -186,22 +173,14 @@ func (s *Session) SendTerminalText(sessionID, text string) error {
 	if !utf8.ValidString(text) {
 		return fmt.Errorf("text is not valid UTF-8; use SendTerminalInput for raw bytes")
 	}
-	payload, err := jsonPayload(struct {
-		Text string `json:"text"`
-	}{Text: text})
-	if err != nil {
-		return err
-	}
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelTerminal,
-		Action:      "input",
-		SessionID:   sessionID,
-		PayloadJSON: payload,
-	})
-	if err != nil {
-		return err
-	}
-	return responseError(response)
+	return s.doRequestTyped(&RequestOptions{
+		Channel:   protocol.ChannelTerminal,
+		Action:    "input",
+		SessionID: sessionID,
+		payload: struct {
+			Text string `json:"text"`
+		}{Text: text},
+	}, nil)
 }
 
 // ResizeTerminal changes the PTY dimensions. The agent accepts 1 to 1000 for
@@ -210,23 +189,15 @@ func (s *Session) ResizeTerminal(sessionID string, cols, rows int) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
 	}
-	payload, err := jsonPayload(struct {
-		Cols int `json:"cols"`
-		Rows int `json:"rows"`
-	}{Cols: cols, Rows: rows})
-	if err != nil {
-		return err
-	}
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelTerminal,
-		Action:      "resize",
-		SessionID:   sessionID,
-		PayloadJSON: payload,
-	})
-	if err != nil {
-		return err
-	}
-	return responseError(response)
+	return s.doRequestTyped(&RequestOptions{
+		Channel:   protocol.ChannelTerminal,
+		Action:    "resize",
+		SessionID: sessionID,
+		payload: struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		}{Cols: cols, Rows: rows},
+	}, nil)
 }
 
 // CloseTerminal closes a terminal session and terminates its process group.
@@ -234,30 +205,22 @@ func (s *Session) CloseTerminal(sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
 	}
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelTerminal,
-		Action:      "close",
-		SessionID:   sessionID,
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return err
-	}
-	return responseError(response)
+	return s.doRequestTyped(&RequestOptions{
+		Channel:   protocol.ChannelTerminal,
+		Action:    "close",
+		SessionID: sessionID,
+		payload:   struct{}{},
+	}, nil)
 }
 
 // ListTerminals returns the terminal sessions owned by this connection.
 func (s *Session) ListTerminals() (*TerminalList, error) {
-	response, err := s.doRequest(&RequestOptions{
-		Channel:     protocol.ChannelTerminal,
-		Action:      "list",
-		PayloadJSON: "{}",
-	})
-	if err != nil {
-		return nil, err
-	}
 	var wire terminalListWire
-	if err := decodeResult(response, &wire); err != nil {
+	if err := s.doRequestTyped(&RequestOptions{
+		Channel: protocol.ChannelTerminal,
+		Action:  "list",
+		payload: struct{}{},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	result := &TerminalList{sessions: make([]TerminalInfo, len(wire.Sessions))}

@@ -24,7 +24,9 @@
 #   FOXEDITOR_CLIENT_VERBOSE      set to 1 to pass -v to gomobile bind
 #
 # The framework is built into a temporary directory first, so a failed build
-# never leaves a partially written XCFramework in the output location.
+# never leaves a partially written XCFramework in the output location. Symbols
+# and debug information are stripped, build paths are trimmed, and deprecated
+# embedded Bitcode is removed to keep the framework as small as possible.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -167,6 +169,11 @@ bind_args=(
 	-prefix="$PREFIX"
 	-iosversion="$IOS_VERSION"
 	-macosversion="$MACOS_VERSION"
+	# Strip symbol tables and debug information, and keep absolute build paths
+	# out of the binary. This is equivalent for callers and roughly halves the
+	# size of the generated XCFramework.
+	-ldflags="-s -w -buildid="
+	-trimpath
 	-o "$build_output"
 	"$MODULE"
 )
@@ -175,9 +182,27 @@ if [ "${FOXEDITOR_CLIENT_VERBOSE:-0}" = "1" ]; then
 fi
 
 info "Binding $MODULE for $TARGETS (iOS >= $IOS_VERSION, macOS >= $MACOS_VERSION)"
+# gomobile still unconditionally adds -fembed-bitcode to its cgo flags. Xcode 14
+# and later no longer use Bitcode, so those sections only inflate the framework.
+# Wrap the go command for this bind invocation only and remove the flag from the
+# cgo environment before invoking the selected Go toolchain.
+bind_bin="$BUILD_TMP/go-bin"
+mkdir -p "$bind_bin"
+cat > "$bind_bin/go" <<'EOF'
+#!/bin/bash
+for name in CGO_CFLAGS CGO_CXXFLAGS CGO_LDFLAGS; do
+	value="${!name-}"
+	if [ -n "$value" ]; then
+		value="${value//-fembed-bitcode/}"
+		export "$name=$value"
+	fi
+done
+EOF
+printf 'exec %q "$@"\n' "$GO_PATH" >> "$bind_bin/go"
+chmod +x "$bind_bin/go"
 (
 	cd "$MOBILE_DIR"
-	"$GOMOBILE_BIN" bind "${bind_args[@]}"
+	PATH="$bind_bin:$PATH" "$GOMOBILE_BIN" bind "${bind_args[@]}"
 )
 
 [ -d "$build_output" ] || die "gomobile did not produce $build_output"

@@ -60,6 +60,28 @@ func buildEvent(env wireEnvelope) *Event {
 	if env.Channel == protocol.ChannelLSP && env.Action == protocol.ActionMessage {
 		return event
 	}
+	// Terminal and task output events carry Base64 data by protocol. Decoding
+	// the data field directly into []byte lets encoding/json perform the Base64
+	// conversion without first allocating an intermediate Base64 string. Any
+	// unexpected payload shape falls back to the general decoder below.
+	if env.Action == protocol.ActionOutput &&
+		(env.Channel == protocol.ChannelTerminal || env.Channel == protocol.ChannelTask) {
+		var output struct {
+			OK     bool            `json:"ok"`
+			Error  json.RawMessage `json:"error"`
+			Data   []byte          `json:"data"`
+			Stream string          `json:"stream"`
+		}
+		if err := json.Unmarshal(env.Payload, &output); err == nil {
+			event.OK = output.OK
+			event.Stream = output.Stream
+			event.ErrorCode, event.ErrorMessage = parseEventError(output.Error)
+			if len(output.Data) > 0 {
+				event.Data = output.Data
+			}
+			return event
+		}
+	}
 
 	var payload wireEventPayload
 	if err := json.Unmarshal(env.Payload, &payload); err != nil {

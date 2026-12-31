@@ -66,6 +66,11 @@ dist/FoxEditorAgent.xcframework
    gobind reports that an exported method or field was skipped.
 6. Applies the minimum deployment targets (iOS 14.0 and macOS 14.0 by default).
 
+The bind step also strips symbol tables and debug information (`-s -w`), trims
+build paths, and removes deprecated embedded Bitcode from the generated cgo
+objects. This roughly halves the XCFramework size without changing the exported
+API.
+
 The framework contains three slices:
 
 | Slice | Architectures |

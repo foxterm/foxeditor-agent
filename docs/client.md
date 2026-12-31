@@ -30,6 +30,8 @@ specific to macOS and iOS.
   itself remain compatible with Go 1.23.
 - `gomobile` and `gobind` built from the `golang.org/x/mobile` version pinned in
   `mobilebuild/go.mod`. The build script rejects mismatched tool versions.
+- Deployment targets: **iOS 14.0+** and **macOS 14.0+** by default. The build
+  script applies these minimums and `Package.swift` declares the same platforms.
 
 ## Building the XCFramework
 
@@ -62,6 +64,7 @@ dist/FoxEditorAgent.xcframework
 5. Builds into a temporary directory and only then replaces the output, so a
    failed build does not leave a partially written framework. It also fails if
    gobind reports that an exported method or field was skipped.
+6. Applies the minimum deployment targets (iOS 14.0 and macOS 14.0 by default).
 
 The framework contains three slices:
 
@@ -79,7 +82,12 @@ Supported environment variables:
 | `FOXEDITOR_CLIENT_TARGETS` | `ios,iossimulator,macos` | `gomobile -target` value. |
 | `FOXEDITOR_CLIENT_OUTPUT` | `dist/FoxEditorAgent.xcframework` | Output path; must end in `.xcframework`. |
 | `FOXEDITOR_CLIENT_PREFIX` | `FoxEditor` | `gomobile -prefix` value; changes the generated Swift names. |
+| `FOXEDITOR_CLIENT_IOS_VERSION` | `14.0` | `gomobile -iosversion` minimum deployment target. |
+| `FOXEDITOR_CLIENT_MACOS_VERSION` | `14.0` | `gomobile -macosversion` minimum deployment target. |
 | `FOXEDITOR_CLIENT_VERBOSE` | unset | Set to `1` to pass `-v` to `gomobile bind`. |
+
+If you change either minimum version, update the platforms in `Package.swift`
+to match.
 
 Examples:
 
@@ -104,6 +112,43 @@ import FoxEditorAgent
 
 The XCFramework build is local and macOS-only; it is not part of the Linux CI
 workflow.
+
+### Swift Package Manager
+
+The repository root contains a `Package.swift` that exposes the framework as the
+`FoxEditorAgent` library product. Its binary target points at the locally built
+`dist/FoxEditorAgent.xcframework`, so run `make client` first.
+
+In a consuming `Package.swift`, add the local package and product:
+
+```swift
+dependencies: [
+    .package(path: "../github/foxeditor-agent"),
+],
+targets: [
+    .target(
+        name: "YourTarget",
+        dependencies: [
+            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+        ]
+    ),
+]
+```
+
+Adjust the relative path for the consuming checkout. The package identity is
+`foxeditor-agent` (the repository directory name) and the product is
+`FoxEditorAgent`. Then use `import FoxEditorAgent` as usual.
+
+The consumer target must support at least iOS 14.0 or macOS 14.0, matching the
+manifest. In Xcode, add the same package as a local package dependency and link
+the `FoxEditorAgent` product.
+
+The XCFramework is a local build artifact and `dist/` is ignored by git. A fresh
+clone must run `make client` before SwiftPM can resolve the package. To consume
+the package through a remote `.package(url:)` dependency, publish a zipped
+XCFramework as a release asset and replace the local `binaryTarget` in
+`Package.swift` with a `url`/`checksum` pair. This repository does not currently
+publish such a release asset.
 
 ## Swift API shape
 
@@ -585,7 +630,8 @@ go test -race ./agent -count=1
 ```
 
 The XCFramework build was verified by type-checking Swift against the generated
-framework and by running a macOS Swift client against a temporary agent. The
-Swift names and method labels used in this guide are the generated names for
-the default `FoxEditor` prefix. Verify the generated header after changing the
-prefix or upgrading Go Mobile.
+framework, by running a macOS Swift client against a temporary agent, and by
+building a SwiftPM consumer that depends on this package through its local
+`Package.swift`. The Swift names and method labels used in this guide are the
+generated names for the default `FoxEditor` prefix. Verify the generated header
+after changing the prefix or upgrading Go Mobile.

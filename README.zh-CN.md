@@ -555,13 +555,33 @@ make client-tools   # install gomobile/gobind matching mobilebuild/go.mod
 make client         # dist/FoxEditorAgent.xcframework
 ```
 
-构建脚本会把 `GOBIN` 加入 `PATH`，在 `xcode-select` 指向 CommandLineTools 时选择完整 Xcode，校验 Go Mobile 工具版本，并且只在构建成功后替换输出。常用覆盖变量包括 `FOXEDITOR_CLIENT_TARGETS`、`FOXEDITOR_CLIENT_OUTPUT`、`FOXEDITOR_CLIENT_PREFIX` 与 `FOXEDITOR_CLIENT_VERBOSE=1`。
+构建脚本会把 `GOBIN` 加入 `PATH`，在 `xcode-select` 指向 CommandLineTools 时选择完整 Xcode，校验 Go Mobile 工具版本，并且只在构建成功后替换输出。默认最低部署目标为 iOS 14.0 与 macOS 14.0。常用覆盖变量包括 `FOXEDITOR_CLIENT_TARGETS`、`FOXEDITOR_CLIENT_OUTPUT`、`FOXEDITOR_CLIENT_PREFIX`、`FOXEDITOR_CLIENT_IOS_VERSION`、`FOXEDITOR_CLIENT_MACOS_VERSION` 与 `FOXEDITOR_CLIENT_VERBOSE=1`。
 
 将 XCFramework 添加到 Xcode target 的 **Frameworks, Libraries, and Embedded Content**，并选择 **Do Not Embed**（它是静态库），然后导入：
 
 ```swift
 import FoxEditorAgent
 ```
+
+### Swift Package Manager
+
+仓库根目录还包含 `Package.swift`，把 `FoxEditorAgent` 产品暴露为本地 binary target。请先执行 `make client`，然后在使用方的 `Package.swift` 中加入本地包：
+
+```swift
+dependencies: [
+    .package(path: "../github/foxeditor-agent"),
+],
+targets: [
+    .target(
+        name: "YourTarget",
+        dependencies: [
+            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+        ]
+    ),
+]
+```
+
+包标识为 `foxeditor-agent`，产品名为 `FoxEditorAgent`。manifest 声明 iOS 14.0 与 macOS 14.0。由于 `dist/` 被 git 忽略，新克隆的仓库必须先构建 XCFramework，SwiftPM 才能解析该 package。通过远程 `.package(url:)` 依赖使用需要把 zip 后的 XCFramework 作为 Release asset 发布，并把 manifest 切换为 `url`/`checksum`；当前尚未发布此类 Release asset。
 
 默认 Swift 类前缀为 `FoxEditorAgent`，事件处理器协议为 `FoxEditorAgentEventHandlerProtocol`。生成的构造器 `FoxEditorAgentClient(token)` 与顶层函数 `FoxEditorAgentNewClient(token)` 都是可选的。最小回环连接示例：
 
@@ -890,6 +910,7 @@ foxeditor-agent/
 ├── internal/discovery/client.go    # 发现查询客户端与验证结果
 ├── internal/discovery/discovery_test.go
 ├── Makefile
+├── Package.swift                   # Swift Package Manager manifest（本地 XCFramework binary target）
 ├── go.mod
 ├── go.sum
 ├── README.md

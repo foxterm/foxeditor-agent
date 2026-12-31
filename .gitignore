@@ -4,3 +4,7 @@
 coverage.out
 *.test
 .DS_Store
+
+# Swift Package Manager build state
+/.build/
+/.swiftpm/

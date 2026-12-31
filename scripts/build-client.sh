@@ -5,6 +5,7 @@
 #   output:  dist/FoxEditorAgent.xcframework
 #   targets: ios,iossimulator,macos
 #   prefix:  FoxEditor (Swift classes: FoxEditorAgentClient, FoxEditorAgentSession, ...)
+#   minimum: iOS 14.0, macOS 14.0 (keep Package.swift platforms in sync)
 #
 # Requirements:
 #   - macOS with a full Xcode installation (the iPhoneOS/macOS SDKs are required).
@@ -18,6 +19,8 @@
 #   FOXEDITOR_CLIENT_TARGETS      gomobile -target value (default: ios,iossimulator,macos)
 #   FOXEDITOR_CLIENT_OUTPUT       output XCFramework path (default: dist/FoxEditorAgent.xcframework)
 #   FOXEDITOR_CLIENT_PREFIX       gomobile -prefix value (default: FoxEditor)
+#   FOXEDITOR_CLIENT_IOS_VERSION  gomobile -iosversion value (default: 14.0)
+#   FOXEDITOR_CLIENT_MACOS_VERSION gomobile -macosversion value (default: 14.0)
 #   FOXEDITOR_CLIENT_VERBOSE      set to 1 to pass -v to gomobile bind
 #
 # The framework is built into a temporary directory first, so a failed build
@@ -31,6 +34,8 @@ GO_BIN="${GO:-go}"
 TARGETS="${FOXEDITOR_CLIENT_TARGETS:-ios,iossimulator,macos}"
 OUTPUT="${FOXEDITOR_CLIENT_OUTPUT:-$REPO_ROOT/dist/FoxEditorAgent.xcframework}"
 PREFIX="${FOXEDITOR_CLIENT_PREFIX:-FoxEditor}"
+IOS_VERSION="${FOXEDITOR_CLIENT_IOS_VERSION:-14.0}"
+MACOS_VERSION="${FOXEDITOR_CLIENT_MACOS_VERSION:-14.0}"
 
 BUILD_TMP=""
 cleanup() {
@@ -157,12 +162,19 @@ output_name="$(basename "$OUTPUT")"
 BUILD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/foxeditor-client-build.XXXXXX")"
 build_output="$BUILD_TMP/$output_name"
 
-bind_args=(-target="$TARGETS" -prefix "$PREFIX" -o "$build_output" "$MODULE")
+bind_args=(
+	-target="$TARGETS"
+	-prefix="$PREFIX"
+	-iosversion="$IOS_VERSION"
+	-macosversion="$MACOS_VERSION"
+	-o "$build_output"
+	"$MODULE"
+)
 if [ "${FOXEDITOR_CLIENT_VERBOSE:-0}" = "1" ]; then
 	bind_args=(-v "${bind_args[@]}")
 fi
 
-info "Binding $MODULE for $TARGETS"
+info "Binding $MODULE for $TARGETS (iOS >= $IOS_VERSION, macOS >= $MACOS_VERSION)"
 (
 	cd "$MOBILE_DIR"
 	"$GOMOBILE_BIN" bind "${bind_args[@]}"

@@ -20,6 +20,7 @@ Go API 的注释位于 `agent/` 中。本文档说明如何构建框架、生成
 - macOS 与**完整安装的 Xcode**。需要 iPhoneOS、iPhoneSimulator 与 macOS SDK。当 `xcode-select` 指向 CommandLineTools 时，构建脚本可以自动改用 `/Applications/Xcode.app/Contents/Developer`。
 - `mobilebuild/` 需要 Go **1.26 或更新版本**。仓库根目录与守护进程本身仍然兼容 Go 1.23。
 - `gomobile` 与 `gobind` 必须由 `mobilebuild/go.mod` 中固定的 `golang.org/x/mobile` 版本构建。构建脚本会拒绝版本不匹配的工具。
+- 部署目标：默认 **iOS 14.0+** 与 **macOS 14.0+**。构建脚本会应用这些最低版本，`Package.swift` 也声明相同平台。
 
 ## 构建 XCFramework
 
@@ -49,6 +50,7 @@ dist/FoxEditorAgent.xcframework
 4. 选择完整 Xcode 的 developer 目录并检查三个 SDK。
 5. 先构建到临时目录，成功后才替换输出，因此构建失败不会留下写了一半的框架。
    如果 gobind 报告导出的方法或字段被跳过，脚本也会失败。
+6. 应用最低部署目标（默认 iOS 14.0 与 macOS 14.0）。
 
 框架包含三个切片：
 
@@ -66,7 +68,11 @@ dist/FoxEditorAgent.xcframework
 | `FOXEDITOR_CLIENT_TARGETS` | `ios,iossimulator,macos` | 传给 `gomobile -target` 的值。 |
 | `FOXEDITOR_CLIENT_OUTPUT` | `dist/FoxEditorAgent.xcframework` | 输出路径；必须以 `.xcframework` 结尾。 |
 | `FOXEDITOR_CLIENT_PREFIX` | `FoxEditor` | 传给 `gomobile -prefix` 的值；会改变生成的 Swift 名称。 |
+| `FOXEDITOR_CLIENT_IOS_VERSION` | `14.0` | 传给 `gomobile -iosversion` 的最低部署目标。 |
+| `FOXEDITOR_CLIENT_MACOS_VERSION` | `14.0` | 传给 `gomobile -macosversion` 的最低部署目标。 |
 | `FOXEDITOR_CLIENT_VERBOSE` | 未设置 | 设为 `1` 时给 `gomobile bind` 传入 `-v`。 |
+
+如果修改任一最低版本，请同步更新 `Package.swift` 中的平台声明。
 
 示例：
 
@@ -87,6 +93,32 @@ import FoxEditorAgent
 ```
 
 XCFramework 的构建仅在本地 macOS 上进行，不包含在 Linux CI 工作流中。
+
+### Swift Package Manager
+
+仓库根目录包含 `Package.swift`，把框架暴露为 `FoxEditorAgent` 库产品。它的 binary target 指向本地构建的 `dist/FoxEditorAgent.xcframework`，因此请先执行 `make client`。
+
+在使用方的 `Package.swift` 中加入本地包与产品：
+
+```swift
+dependencies: [
+    .package(path: "../github/foxeditor-agent"),
+],
+targets: [
+    .target(
+        name: "YourTarget",
+        dependencies: [
+            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+        ]
+    ),
+]
+```
+
+请根据使用方仓库位置调整相对路径。包标识为 `foxeditor-agent`（仓库目录名），产品名为 `FoxEditorAgent`。之后照常 `import FoxEditorAgent`。
+
+使用方 target 至少需要支持 iOS 14.0 或 macOS 14.0，以匹配 manifest。在 Xcode 中，也可以把同一仓库作为本地 package 添加，并链接 `FoxEditorAgent` 产品。
+
+XCFramework 是本地构建产物，`dist/` 已被 git 忽略。新克隆的仓库必须先运行 `make client`，SwiftPM 才能解析该 package。如果希望通过远程 `.package(url:)` 依赖使用，需要把 zip 后的 XCFramework 作为 Release asset 发布，并把 `Package.swift` 中的本地 `binaryTarget` 替换为 `url`/`checksum`。当前仓库尚未发布此类 Release asset。
 
 ## Swift API 命名与签名
 
@@ -459,4 +491,4 @@ go test ./agent -count=1
 go test -race ./agent -count=1
 ```
 
-XCFramework 构建已通过两方面验证：针对生成框架做 Swift 类型检查，以及让一个 macOS Swift 客户端连接临时 Agent 实际运行。本文档中的 Swift 名称与方法标签均为默认 `FoxEditor` 前缀下的生成名称。修改前缀或升级 Go Mobile 后，请对照生成的头文件确认。
+XCFramework 构建已通过三方面验证：针对生成框架做 Swift 类型检查；让一个 macOS Swift 客户端连接临时 Agent 实际运行；以及构建一个通过本地 `Package.swift` 依赖本包的 SwiftPM 使用方。本文档中的 Swift 名称与方法标签均为默认 `FoxEditor` 前缀下的生成名称。修改前缀或升级 Go Mobile 后，请对照生成的头文件确认。

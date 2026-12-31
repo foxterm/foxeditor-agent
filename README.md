@@ -556,13 +556,33 @@ make client-tools   # install gomobile/gobind matching mobilebuild/go.mod
 make client         # dist/FoxEditorAgent.xcframework
 ```
 
-The build script adds `GOBIN` to `PATH`, selects a full Xcode developer directory even when `xcode-select` points at CommandLineTools, verifies the Go Mobile tool versions, and only replaces the output after a successful build. Useful overrides include `FOXEDITOR_CLIENT_TARGETS`, `FOXEDITOR_CLIENT_OUTPUT`, `FOXEDITOR_CLIENT_PREFIX` and `FOXEDITOR_CLIENT_VERBOSE=1`.
+The build script adds `GOBIN` to `PATH`, selects a full Xcode developer directory even when `xcode-select` points at CommandLineTools, verifies the Go Mobile tool versions, and only replaces the output after a successful build. The default minimum deployment targets are iOS 14.0 and macOS 14.0. Useful overrides include `FOXEDITOR_CLIENT_TARGETS`, `FOXEDITOR_CLIENT_OUTPUT`, `FOXEDITOR_CLIENT_PREFIX`, `FOXEDITOR_CLIENT_IOS_VERSION`, `FOXEDITOR_CLIENT_MACOS_VERSION` and `FOXEDITOR_CLIENT_VERBOSE=1`.
 
 Add the XCFramework to the Xcode target under **Frameworks, Libraries, and Embedded Content** with **Do Not Embed** (it is a static library), then import it:
 
 ```swift
 import FoxEditorAgent
 ```
+
+### Swift Package Manager
+
+The repository root also contains a `Package.swift` that exposes the `FoxEditorAgent` product as a local binary target. Run `make client` first, then add the local package to the consuming `Package.swift`:
+
+```swift
+dependencies: [
+    .package(path: "../github/foxeditor-agent"),
+],
+targets: [
+    .target(
+        name: "YourTarget",
+        dependencies: [
+            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+        ]
+    ),
+]
+```
+
+The package identity is `foxeditor-agent` and the product is `FoxEditorAgent`. The manifest declares iOS 14.0 and macOS 14.0. Because `dist/` is gitignored, a fresh checkout must build the XCFramework before SwiftPM can resolve the package. Using the package through a remote `.package(url:)` dependency requires publishing a zipped XCFramework as a release asset and switching the manifest to `url`/`checksum`; no such release asset is published yet.
 
 The default Swift class prefix is `FoxEditorAgent`; the event handler protocol is `FoxEditorAgentEventHandlerProtocol`. The generated initializer `FoxEditorAgentClient(token)` and the top-level `FoxEditorAgentNewClient(token)` are optional. A minimal loopback connection:
 
@@ -891,6 +911,7 @@ foxeditor-agent/
 ├── internal/discovery/client.go    # discovery query client and verified results
 ├── internal/discovery/discovery_test.go
 ├── Makefile
+├── Package.swift                   # Swift Package Manager manifest (local XCFramework binary target)
 ├── go.mod
 ├── go.sum
 ├── README.md

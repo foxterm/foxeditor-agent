@@ -69,6 +69,8 @@ curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/script
 curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
 ```
 
+在交互式终端中，安装脚本会先让你选择脚本语言（English 或 简体中文）。选择提示通过 `/dev/tty` 读写，因此 `curl … | bash` 管道方式同样可以交互选择。无人值守场景请传入 `--lang en|zh` 或设置 `FOXEDITOR_LANG`。
+
 安装脚本会识别 macOS/Linux 与 amd64/arm64，下载当前平台的最新 GitHub Release，校验 SHA-256 后安装到 `~/.foxeditor/bin/foxeditor-agent`。再次执行同一条命令即可升级：脚本把已安装版本与 Release 的 `VERSION` 资产比较，已是最新时跳过下载，替换二进制后重启正在运行的服务。已有的 `agent.json`、已安装的语言服务器和其他用户数据都会保留。
 
 Release 安装不需要 Go 工具链。全新安装会输出连接信息；后续执行会保留已有配置，可用 `foxeditor-agent token` 查看连接信息。
@@ -595,7 +597,26 @@ scripts/install.sh --from-source --service
 scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
 ```
 
-选项：`--binary <path>`、`--prefix <dir>`、`--service`、`--no-service`、`--from-source`、`--force`、`-h/--help`。
+非交互安装与升级：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --lang zh
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --lang en --service
+FOXEDITOR_LANG=zh ./scripts/install.sh
+```
+
+### 语言选择
+
+- 存在控制终端时，脚本会先提示：`1) English`、`2) 简体中文`；直接回车默认英文。提示通过 `/dev/tty` 读写，因此 `curl … | bash` 仍可交互。
+- `--lang en|zh` 指定语言并跳过提示。
+- `FOXEDITOR_LANG=en|zh` 在未传入 `--lang` 时指定语言并跳过提示。
+- 无终端且两者都未设置时，脚本读取 `LC_ALL`、`LC_MESSAGES`、`LANG`；`zh*` 使用中文，其余使用英文。
+- `--lang` 或 `FOXEDITOR_LANG` 传入不支持的值会报错退出。
+- 帮助、错误、下载/升级提示与结束信息都会跟随所选语言。
+
+选项：`--lang <en|zh>`、`--binary <path>`、`--prefix <dir>`、`--service`、`--no-service`、`--from-source`、`--force`、`-h/--help`。
+
+环境变量：`FOXEDITOR_LANG`（脚本语言）、`FOXEDITOR_AGENT_PREFIX`、`FOXEDITOR_AGENT_BINARY`、`FOXEDITOR_AGENT_RELEASE_URL`、`FOXEDITOR_AGENT_VERSION`、`FOXEDITOR_AGENT_SHA256`。
 
 二进制来源顺序：
 

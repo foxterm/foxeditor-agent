@@ -69,6 +69,8 @@ Install and start the system service in the same command:
 curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
 ```
 
+On an interactive terminal the installer first asks for the script language (English or 简体中文). The prompt reads from `/dev/tty`, so it also works when the script is piped into `bash`. For unattended use pass `--lang en|zh` or set `FOXEDITOR_LANG`.
+
 The installer detects macOS/Linux and amd64/arm64, downloads the latest GitHub Release for the current platform, verifies its SHA-256 checksum and installs to `~/.foxeditor/bin/foxeditor-agent`. Re-running the same command upgrades an existing installation: it compares the installed version with the release's `VERSION` asset, skips the download when already current, and restarts a running service after replacing the binary. Existing `agent.json`, installed language servers and other user data are preserved.
 
 No Go toolchain is required for a release install. A fresh install prints the connection details; later runs keep the existing configuration, which can be displayed with `foxeditor-agent token`.
@@ -588,6 +590,14 @@ curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/script
 curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
 ```
 
+Non-interactive installs and upgrades:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --lang zh
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --lang en --service
+FOXEDITOR_LANG=zh ./scripts/install.sh
+```
+
 From a checkout:
 
 ```bash
@@ -596,7 +606,18 @@ scripts/install.sh --from-source --service
 scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
 ```
 
-Options: `--binary <path>`, `--prefix <dir>`, `--service`, `--no-service`, `--from-source`, `--force`, and `-h/--help`.
+### Language selection
+
+- When a controlling terminal is available, the script prompts first: `1) English`, `2) 简体中文`. Pressing Enter defaults to English. The prompt is written to and read from `/dev/tty`, so `curl … | bash` stays interactive.
+- `--lang en|zh` selects the language and skips the prompt.
+- `FOXEDITOR_LANG=en|zh` selects the language and skips the prompt when `--lang` is absent.
+- Without a terminal and without either setting, the script inspects `LC_ALL`, `LC_MESSAGES` and `LANG`; a `zh*` locale selects Chinese, everything else selects English.
+- An unsupported value for `--lang` or `FOXEDITOR_LANG` is rejected with an error.
+- Help, errors, download/upgrade messages and the final summary follow the selected language.
+
+Options: `--lang <en|zh>`, `--binary <path>`, `--prefix <dir>`, `--service`, `--no-service`, `--from-source`, `--force`, and `-h/--help`.
+
+Environment: `FOXEDITOR_LANG` (script language), `FOXEDITOR_AGENT_PREFIX`, `FOXEDITOR_AGENT_BINARY`, `FOXEDITOR_AGENT_RELEASE_URL`, `FOXEDITOR_AGENT_VERSION`, `FOXEDITOR_AGENT_SHA256`.
 
 Binary selection:
 

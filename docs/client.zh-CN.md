@@ -250,6 +250,9 @@ func runBuild(token: String, workspace: String) throws {
 
 ## 发现与 TLS
 
+完整的远程开发流程（包括打开远程目录、读写文件与监听变更）见
+[远程开发](swift-package.zh-CN.md#远程开发)。
+
 本机回环监听使用明文 `ws://`，这是同机连接的标准路径：
 
 ```swift

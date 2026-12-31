@@ -176,7 +176,7 @@ TLS 身份：
 
 编辑器客户端必须校验发现报文的 MAC、固定 TLS 指纹，并只在 `wss://` 内发送访问 Token。`foxeditor-agent discover` 是发现侧的参考客户端。
 
-`agent/` 中的 Go Mobile 客户端通过 `Client.DiscoverServers` 与 `Client.Connect` 实现了该流程。详见 [Go Mobile 客户端 SDK 指南](docs/client.zh-CN.md)。
+`agent/` 中的 Go Mobile 客户端通过 `Client.DiscoverServers` 与 `Client.Connect` 实现了该流程。详见 [Go Mobile 客户端 SDK 指南](docs/client.zh-CN.md)。客户端侧远程开发流程（打开远程目录、浏览与编辑文件、监听变更，以及远程 LSP、终端与任务）见 [远程开发](docs/swift-package.zh-CN.md#远程开发)。
 
 ## CLI 参考
 
@@ -588,6 +588,8 @@ targets: [
 ```
 
 包标识为 `foxeditor-agent`，产品名为 `FoxEditorAgent`。manifest 声明 iOS 14.0 与 macOS 14.0，并要求 Swift 6.0 工具链（Xcode 16 或更新版本）。XCFramework 已提交在 `dist/` 下，因此新克隆的仓库可直接解析该 package，并可作为本地包或指向本仓库的 Git 依赖使用。预编译框架包含 iOS 真机、iOS 模拟器与 macOS 切片；不包含 Mac Catalyst、tvOS、watchOS 与 visionOS。使用方不需要 Go 或 gomobile。修改 Go 客户端后请用 `make client` 重新构建并提交结果。
+
+远程开发（Agent 局域网配置、发现/TLS、打开远程目录、目录与文件读写、变更监听、LSP、终端与任务）见 [远程开发](docs/swift-package.zh-CN.md#远程开发)。
 
 默认 Swift 类前缀为 `FoxEditorAgent`，事件处理器协议为 `FoxEditorAgentEventHandlerProtocol`。生成的构造器 `FoxEditorAgentClient(token)` 与顶层函数 `FoxEditorAgentNewClient(token)` 都是可选的。最小回环连接示例：
 

@@ -308,6 +308,10 @@ starts receiving later events after the connection is ready.
 
 ## Discovery and TLS
 
+For a complete remote-development workflow, including opening remote folders
+and reading, writing and watching files, see the
+[Remote development section](swift-package.md#remote-development).
+
 The local loopback listener uses plain `ws://` and is the normal connection path
 on the same machine:
 

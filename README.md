@@ -176,7 +176,7 @@ TLS identity:
 
 The editor client must verify the discovery MAC, pin the TLS fingerprint and send the access token only over `wss://`. `foxeditor-agent discover` is the reference discovery client.
 
-The Go Mobile client in `agent/` implements this flow through `Client.DiscoverServers` and `Client.Connect`. See the [Go Mobile client SDK guide](docs/client.md).
+The Go Mobile client in `agent/` implements this flow through `Client.DiscoverServers` and `Client.Connect`. See the [Go Mobile client SDK guide](docs/client.md). The [Remote development section](docs/swift-package.md#remote-development) covers the client-side workflow: opening a remote folder, browsing and editing files, watching changes, and running remote LSP, terminals and tasks.
 
 ## CLI reference
 
@@ -589,6 +589,8 @@ targets: [
 ```
 
 The package identity is `foxeditor-agent` and the product is `FoxEditorAgent`. The manifest declares iOS 14.0 and macOS 14.0 and requires the Swift 6.0 tools (Xcode 16 or newer). The XCFramework is checked in under `dist/`, so the package resolves directly from a fresh checkout and can be consumed as a local package or as a Git dependency on this repository. The prebuilt framework covers iOS device, iOS Simulator and macOS; Mac Catalyst, tvOS, watchOS and visionOS are not included. Consumers do not need Go or gomobile. Rebuild it with `make client` and commit the result after changing the Go client.
+
+Remote development — agent LAN setup, discovery/TLS, opening a remote folder, directory and file read/write, change watching, LSP, terminal and tasks — is covered in the [Remote development section](docs/swift-package.md#remote-development).
 
 The default Swift class prefix is `FoxEditorAgent`; the event handler protocol is `FoxEditorAgentEventHandlerProtocol`. The generated initializer `FoxEditorAgentClient(token)` and the top-level `FoxEditorAgentNewClient(token)` are optional. A minimal loopback connection:
 

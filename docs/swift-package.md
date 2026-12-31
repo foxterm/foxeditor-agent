@@ -4,9 +4,9 @@
 
 This repository is a Swift Package that distributes the FoxEditor Agent Swift
 SDK as a prebuilt XCFramework. Add the `FoxEditorAgent` library product to an
-iOS or macOS target to talk to an agent over WebSocket. The package does not
-compile Go; Go, gomobile and a full Xcode installation are only needed when
-maintainers rebuild the checked-in XCFramework.
+iOS or macOS target to talk to a local or remote agent over WebSocket. The
+package does not compile Go; Go, gomobile and a full Xcode installation are only
+needed when maintainers rebuild the checked-in XCFramework.
 
 The generated Swift API is documented in the
 [Go Mobile client SDK guide](client.md). This guide covers adding the package,
@@ -147,16 +147,13 @@ func connectToLocalAgent(token: String, workspace: String) throws {
 
 Client and session methods block the calling thread; call them from a
 background queue, not the main thread. Event callbacks run sequentially on a
-background dispatcher, so dispatch UI work to the main queue. For LAN agents,
-use `discoverServers` followed by `connect` so that TLS certificate pinning is
-applied; loopback connections use plain `ws://`.
+background dispatcher, so dispatch UI work to the main queue. This example uses
+the loopback listener (`ws://127.0.0.1:58920`). For an agent on another machine,
+see [Remote development](#remote-development); that flow uses authenticated
+discovery, TLS and certificate pinning.
 
 Before shipping an app:
 
-- Add `NSLocalNetworkUsageDescription` to `Info.plist` when the app uses LAN
-  discovery or connects to non-loopback agents.
-- Enable the `com.apple.security.network.client` entitlement when a sandboxed
-  macOS app connects to the agent.
 - Store the access token in secure storage such as the Keychain and treat it
   like a credential: it can execute commands through the terminal and task
   channels.
@@ -165,6 +162,249 @@ Before shipping an app:
 
 See the [Go Mobile client SDK guide](client.md) for discovery, request/response
 APIs, events, callback rules and platform notes.
+
+## Remote development
+
+An agent on another machine can provide the same filesystem, language server,
+terminal and task features through its LAN endpoint. The Swift API is unchanged:
+all paths, language servers, shells and commands refer to the remote host. The
+rest of this section covers preparing the agent, connecting, opening a remote
+folder, editing files and watching changes.
+
+### Prepare the remote agent
+
+The TLS LAN listener (`wss://<LAN IP>:58921/ws`) and the authenticated UDP
+discovery responder on port 58920 are enabled by default. A minimal
+`agent.json` on the remote machine:
+
+```json
+{
+  "lan": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 58921,
+    "discovery_enabled": true,
+    "discovery_port": 58920
+  },
+  "enable_fs": true,
+  "enable_lsp": true,
+  "enable_terminal": true,
+  "enable_task": true,
+  "enable_installer": true
+}
+```
+
+- Allow TCP 58921 and UDP 58920 through the remote firewall.
+- Run `foxeditor-agent token` on the remote machine to get its access token.
+- Restart the agent after changing `agent.json`.
+- The first LAN start creates a self-signed TLS identity under
+  `~/.foxeditor/tls/`. Clients pin the SHA-256 fingerprint returned by
+  authenticated discovery before sending the token. Deleting `server.crt` and
+  `server.key` rotates the identity, so clients must discover again.
+- Set `lan.enabled` to `false` and restart to disable remote access. The loopback
+  listener remains available for local or SSH-tunnelled connections.
+
+### Discover and connect
+
+`discoverServers` sends the token-authenticated UDP query and returns servers
+whose replies could be verified. `connect` then uses the discovered TLS endpoint
+and pins its certificate fingerprint. Keep the event handler object referenced
+for as long as the session is used.
+
+```swift
+final class RemoteEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
+    func onEvent(_ event: FoxEditorAgentEvent?) {
+        guard let event = event else { return }
+        if event.channel == "fs", event.action == "changed" {
+            for index in 0..<event.changeCount() {
+                guard let change = event.change(at: index) else { continue }
+                print("\(change.op) \(change.relativePath)")
+            }
+        }
+    }
+
+    func onClosed(_ reason: String?) {
+        // Unexpected disconnect; reconnect when appropriate.
+    }
+}
+
+func connectToRemoteAgent(token: String, workspace: String) throws {
+    guard let client = FoxEditorAgentNewClient(token) else { return }
+    let events = RemoteEvents()
+    let servers = try client.discoverServers(0, timeoutMilliseconds: 3000)
+    guard let server = servers.at(0) else { return }
+
+    let session = try client.connect(server, handler: events)
+    defer { try? session.close() }
+
+    print("connected to \(server.hostname) at \(server.address):\(server.port)")
+    let listing = try session.listFiles(workspace, path: ".", includeIgnored: false)
+    print("\(listing.count()) entries in \(listing.path)")
+}
+```
+
+If several agents answer, choose the entry by `server.hostname` or
+`server.address`. When UDP discovery cannot cross a subnet or VPN, connect with
+a known endpoint and its trusted fingerprint:
+
+```swift
+let session = try client.connectEndpoint(
+    "192.168.1.20",
+    port: 58921,
+    fingerprint: "0123...cdef", // 64 hex characters; colons are accepted.
+    handler: events
+)
+```
+
+A non-loopback endpoint without a fingerprint is rejected before any network
+I/O.
+
+### Open a remote folder
+
+The agent has no server-side "open project" call: opening a remote folder means
+choosing an existing directory on the remote host and passing it as
+`workspaceRoot` on filesystem, LSP, terminal and task requests. The filesystem
+channel resolves relative paths inside that root and rejects symlink escapes
+with `outside_workspace`.
+
+To browse from the remote user's home directory, pass an empty `workspaceRoot`.
+The result reports the resolved root. When the user opens a project, use an
+absolute path returned for a directory entry as the new root.
+
+```swift
+// Start at the remote user's home directory.
+let home = try session.listFiles("", path: ".", includeIgnored: false)
+print("remote home: \(home.workspaceRoot)")
+
+for index in 0..<home.count() {
+    guard let entry = home.at(index) else { continue }
+    print(entry.isDir ? "dir  \(entry.path)" : "file \(entry.path)")
+}
+
+// The folder the user selected on the remote host.
+let workspace = "/home/alice/project"
+let opened = try session.listFiles(workspace, path: ".", includeIgnored: false)
+print("opened \(opened.workspaceRoot)")
+```
+
+The directory must exist on the remote host; an invalid path returns
+`invalid_request`.
+
+### Browse and edit remote files
+
+The snippets below assume a connected `session` and the chosen `workspace` root.
+
+```swift
+let listing = try session.listFiles(workspace, path: "src", includeIgnored: false)
+for index in 0..<listing.count() {
+    guard let entry = listing.at(index) else { continue }
+    print(entry.name, entry.size, entry.modTime, entry.mode)
+}
+
+let textFile = try session.readFile(workspace, path: "src/main.swift", encoding: "utf8")
+if let bytes = textFile.content {
+    print(String(decoding: bytes, as: UTF8.self))
+}
+
+let binaryFile = try session.readFile(workspace, path: "assets/icon.png", encoding: "base64")
+if let bytes = binaryFile.content {
+    print("icon bytes: \(bytes.count)")
+}
+
+_ = try session.writeTextFile(workspace, path: "notes/todo.txt", content: "ship it\n")
+_ = try session.writeFile(workspace, path: "assets/export.bin", content: Data([0x00, 0x01, 0xFF]))
+try session.mkdir(workspace, path: "build/cache")
+try session.rename(workspace, from: "notes/todo.txt", to: "notes/done.txt", overwrite: false)
+try session.delete(workspace, path: "build", recursive: true)
+```
+
+- `listFiles` returns direct children only; call it again with a child directory
+  to expand a tree. With `includeIgnored: false`, heavy directories such as
+  `.git`, `node_modules`, `build` and `dist` are hidden; pass `true` to include
+  them.
+- `readFile` defaults to UTF-8 when `encoding` is empty. UTF-8 reads of
+  non-UTF-8 content fail with `invalid_encoding`; use `"base64"` for arbitrary
+  bytes. The returned `content` is already decoded `Data`.
+- `writeTextFile` requires valid UTF-8. `writeFile` accepts arbitrary `Data`.
+  Writes create missing parent directories, preserve existing file modes, use
+  `0644` for new files and replace the target atomically.
+- `mkdir` is recursive. `rename` defaults to not overwriting and never
+  overwrites a directory. `delete` requires `recursive: true` for directories
+  and cannot delete the workspace root.
+- File paths are confined to `workspaceRoot`. `outside_workspace` indicates an
+  attempted escape.
+
+### Watch remote changes
+
+`watch` watches a remote directory recursively and debounces changes for 150 ms.
+The batch uses channel `fs`, action `changed`, with the watch ID in `sessionId`.
+`RemoteEvents` above prints the coalesced changes. Register a watcher:
+
+```swift
+let watch = try session.watch(workspace, path: ".", watchID: "remote-files-1")
+print("watching \(watch.path) as \(watch.watchID)")
+
+// When the UI no longer needs updates:
+try session.unwatch("remote-files-1")
+```
+
+- Filter events with `event.channel == "fs"` and
+  `event.sessionID == watch.watchID`. Each `change(at:)` entry has `path`,
+  `relativePath` and `op` (`create`, `write`, `remove`, `rename`, `chmod`,
+  possibly joined by `|`).
+- Watch errors use channel `fs`, action `error` with code `watch_error`.
+- Ignored directories are not traversed unless they are the explicit watch
+  root. Watches do not survive a disconnect.
+
+### Remote language servers, terminals, tasks and installer
+
+The rest of the client API runs on the remote host without changes. The same
+`session` and `workspace` are used:
+
+| Capability | Swift API | Runs on |
+| --- | --- | --- |
+| Language server | `startLSP`, `sendLSPMessage`, `listLSP`, `stopLSP` | Remote agent host; the client still performs the LSP handshake. |
+| Terminal | `createTerminal`, `sendTerminalInput`, `sendTerminalText`, `resizeTerminal`, `listTerminals`, `closeTerminal` | Remote PTY shell |
+| Task | `runTask`, `cancelTask`, `listTasks` | Remote process (`stdin` is `/dev/null`; use a terminal for interactive programs) |
+| Installer | `listInstallerLanguages`, `installLanguage`, `uninstallLanguage` | Remote `~/.foxeditor/lsp/` |
+
+See [LSP](client.md#lsp), [Terminal](client.md#terminal), [Tasks](client.md#tasks)
+and [Installer](client.md#installer) for the full API. For example, a remote
+terminal:
+
+```swift
+let terminalOptions = FoxEditorAgentTerminalOptions()
+terminalOptions.workspaceRoot = workspace
+terminalOptions.sessionID = "term-1"
+let terminal = try session.createTerminal(terminalOptions)
+print("remote shell pid \(terminal.pid) in \(terminal.cwd)")
+try session.sendTerminalText("term-1", text: "git status\n")
+```
+
+Terminal output arrives as `terminal`/`output` events. Feed the decoded `Data`
+to a terminal emulator; the agent does not render escape sequences.
+
+### Network permissions and security
+
+- Add `NSLocalNetworkUsageDescription` to `Info.plist` when the app uses LAN
+  discovery or connects to non-loopback agents. Enable the
+  `com.apple.security.network.client` entitlement for a sandboxed macOS app.
+- Discovery uses UDP broadcast on the local network and does not cross routers,
+  VPNs or client-isolated Wi-Fi. Use `connectEndpoint` with the LAN address,
+  port and a trusted fingerprint instead. If the LAN listener must stay closed,
+  forward the remote loopback port over SSH and use `connectLocal` with the
+  forwarded port.
+- The TLS certificate is self-signed and pinned to the fingerprint from
+  authenticated discovery. The Bearer token is sent only after the pin matches
+  and is never sent over UDP. Rotating the TLS identity requires rediscovery.
+- The access token can read and write files inside `workspaceRoot` and execute
+  commands, language servers and installers through `terminal`, `task` and
+  `lsp`. Those process channels are not sandboxed to the workspace. Treat the
+  token like an SSH key; rotate it with `foxeditor-agent token --rotate`,
+  restart the agent, and update clients.
+- Sessions are tied to one WebSocket. Disconnecting ends watchers, LSP, terminal
+  and task sessions; reconnect and recreate them. The SDK does not reconnect
+  automatically.
 
 ## API guide
 
@@ -227,6 +467,16 @@ Then commit the updated `dist/FoxEditorAgent.xcframework` with the Go changes.
 - **LAN connections fail on iOS or a sandboxed macOS app**: add
   `NSLocalNetworkUsageDescription` and, for a sandboxed macOS app, the
   `com.apple.security.network.client` entitlement.
+- **A remote agent is not discovered**: confirm the agent is on the same
+  network, UDP 58920 is allowed and Wi-Fi client isolation is disabled; use
+  `connectEndpoint` with the LAN address, port and trusted fingerprint when
+  discovery is unavailable.
+- **TLS fingerprint mismatch or remote connection failure**: the agent's TLS
+  identity may have been rotated, or the address/port is wrong. Rediscover the
+  agent or verify the fingerprint out of band before retrying.
+- **`outside_workspace` while opening remote files**: the request resolves
+  outside the chosen `workspaceRoot`. Open the intended project directory as
+  the workspace root instead of navigating through a parent root.
 - **Package updates are not picked up**: reset the package cache in Xcode
   (**File > Packages > Reset Package Caches**) or remove the build directory
   before resolving again.

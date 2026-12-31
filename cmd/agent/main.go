@@ -552,6 +552,13 @@ func printDoctorReport(w io.Writer, store *config.Store, report lsp.DoctorReport
 
 // runService manages the launchd/systemd system service.
 func runService(args []string, stdout, stderr io.Writer) int {
+	return runServicePlatform(args, stdout, stderr, runtime.GOOS, os.Geteuid(), runServiceWithSudo)
+}
+
+// runServicePlatform is the testable core of runService. On Linux, install and
+// uninstall re-execute through sudo with the absolute binary path; status is
+// always queried as the caller.
+func runServicePlatform(args []string, stdout, stderr io.Writer, goos string, euid int, elevate func([]string, io.Writer, io.Writer) int) int {
 	if len(args) != 1 {
 		printServiceUsage(stderr)
 		return 2
@@ -565,6 +572,9 @@ func runService(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "unknown service subcommand: %s\n", args[0])
 		printServiceUsage(stderr)
 		return 2
+	}
+	if goos == "linux" && euid != 0 && (args[0] == "install" || args[0] == "uninstall") {
+		return elevate(args, stdout, stderr)
 	}
 	manager, err := service.Current()
 	if err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,5 +126,29 @@ func TestRunServiceWithSudoUsesAbsolutePath(t *testing.T) {
 	args := strings.Split(strings.TrimSpace(stdout.String()), "\n")
 	if len(args) != 4 || args[0] != "--" || args[1] != executable || args[2] != "service" || args[3] != "install" {
 		t.Fatalf("unexpected sudo arguments: %q", args)
+	}
+}
+
+// TestRunServiceElevatesLinuxServiceActions verifies that non-root Linux
+// install and uninstall commands actually take the sudo elevation branch.
+func TestRunServiceElevatesLinuxServiceActions(t *testing.T) {
+	for _, action := range []string{"install", "uninstall"} {
+		t.Run(action, func(t *testing.T) {
+			called := false
+			elevate := func(got []string, _, _ io.Writer) int {
+				called = true
+				if len(got) != 1 || got[0] != action {
+					t.Fatalf("elevate args = %v, want [%s]", got, action)
+				}
+				return 0
+			}
+			var stdout, stderr bytes.Buffer
+			if code := runServicePlatform([]string{action}, &stdout, &stderr, "linux", 1000, elevate); code != 0 {
+				t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
+			}
+			if !called {
+				t.Fatalf("Linux %s did not use the sudo elevation branch", action)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -27,7 +28,9 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
+	"github.com/foxterm/foxeditor-agent/internal/discovery"
 	agentfs "github.com/foxterm/foxeditor-agent/internal/fs"
+	"github.com/foxterm/foxeditor-agent/internal/lan"
 	"github.com/foxterm/foxeditor-agent/internal/lsp"
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
 	"github.com/foxterm/foxeditor-agent/internal/shellenv"
@@ -61,15 +64,19 @@ type Options struct {
 	Logger *log.Logger
 	// LSPRoot is the managed language server root directory; when empty, <config dir>/lsp is used.
 	LSPRoot string
+	// TLSDir is the directory holding the LAN TLS certificate and key; when
+	// empty, <config dir>/tls is used.
+	TLSDir string
 }
 
 // Server is the foxeditor-agent WebSocket service.
 type Server struct {
-	cfg     *config.Config
-	version string
-	logger  *log.Logger
-	lspRoot string
-	started time.Time
+	cfg         *config.Config
+	version     string
+	logger      *log.Logger
+	lspRoot     string
+	tlsIdentity *lan.Identity
+	started     time.Time
 
 	upgrader websocket.Upgrader
 	limiter  *authLimiter
@@ -97,20 +104,35 @@ func New(cfg *config.Config, opts Options) (*Server, error) {
 		version = "dev"
 	}
 	lspRoot := strings.TrimSpace(opts.LSPRoot)
-	if lspRoot == "" {
+	tlsDir := strings.TrimSpace(opts.TLSDir)
+	if lspRoot == "" || (copied.LAN.Enabled && tlsDir == "") {
 		dir, err := config.Dir()
 		if err != nil {
 			return nil, err
 		}
-		lspRoot = filepath.Join(dir, "lsp")
+		if lspRoot == "" {
+			lspRoot = filepath.Join(dir, "lsp")
+		}
+		if tlsDir == "" {
+			tlsDir = filepath.Join(dir, "tls")
+		}
+	}
+	var tlsIdentity *lan.Identity
+	if copied.LAN.Enabled {
+		identity, err := lan.LoadOrCreate(tlsDir)
+		if err != nil {
+			return nil, fmt.Errorf("failed to prepare LAN TLS identity: %w", err)
+		}
+		tlsIdentity = identity
 	}
 	s := &Server{
-		cfg:     &copied,
-		version: version,
-		logger:  logger,
-		lspRoot: lspRoot,
-		started: time.Now().UTC(),
-		clients: make(map[*client]struct{}),
+		cfg:         &copied,
+		version:     version,
+		logger:      logger,
+		lspRoot:     lspRoot,
+		tlsIdentity: tlsIdentity,
+		started:     time.Now().UTC(),
+		clients:     make(map[*client]struct{}),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  16 << 10,
 			WriteBufferSize: 16 << 10,
@@ -134,41 +156,116 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // cancellation it stops accepting new connections, closes all WebSocket clients, and
 // reaps terminal, task, and LSP child processes.
 func (s *Server) Run(ctx context.Context) error {
-	addr := net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port))
-	listener, err := net.Listen("tcp", addr)
+	localAddr := net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port))
+	localListener, err := net.Listen("tcp", localAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %s failed: %w", addr, err)
+		return fmt.Errorf("listen on %s failed: %w", localAddr, err)
 	}
+
+	var lanListener net.Listener
+	if s.cfg.LAN.Enabled {
+		if s.tlsIdentity == nil {
+			_ = localListener.Close()
+			return errors.New("LAN TLS identity is not initialized")
+		}
+		lanAddr := net.JoinHostPort(s.cfg.LAN.Host, strconv.Itoa(s.cfg.LAN.Port))
+		rawLANListener, listenErr := net.Listen("tcp", lanAddr)
+		if listenErr != nil {
+			_ = localListener.Close()
+			return fmt.Errorf("listen on LAN %s failed: %w", lanAddr, listenErr)
+		}
+		lanListener = tls.NewListener(rawLANListener, s.tlsIdentity.TLSConfig())
+	}
+
+	var discoveryConn *net.UDPConn
+	var discoveryServer *discovery.Server
+	if s.cfg.LAN.Enabled && s.cfg.LAN.DiscoveryEnabled {
+		hostname, _ := os.Hostname()
+		responder, newErr := discovery.NewServer(discovery.ServerOptions{
+			Token:       s.cfg.Token,
+			Version:     s.version,
+			Hostname:    hostname,
+			TLSPort:     s.cfg.LAN.Port,
+			Fingerprint: s.tlsIdentity.Fingerprint,
+			Logger:      s.logger,
+		})
+		if newErr != nil {
+			if lanListener != nil {
+				_ = lanListener.Close()
+			}
+			_ = localListener.Close()
+			return fmt.Errorf("initialize LAN discovery: %w", newErr)
+		}
+		// Bind UDP discovery on all interfaces so IPv4 broadcast queries are
+		// received even when the LAN TLS listener uses one specific interface.
+		conn, listenErr := discovery.Listen("0.0.0.0", s.cfg.LAN.DiscoveryPort)
+		if listenErr != nil {
+			if lanListener != nil {
+				_ = lanListener.Close()
+			}
+			_ = localListener.Close()
+			return fmt.Errorf("start LAN discovery listener: %w", listenErr)
+		}
+		discoveryServer = responder
+		discoveryConn = conn
+	}
+
 	httpServer := &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
-	s.logger.Printf("foxeditor-agent %s started, listening on ws://%s/ws", s.version, listener.Addr().String())
-	if s.cfg.Host == "0.0.0.0" || s.cfg.Host == "::" {
-		s.logger.Printf("warning: listening on all interfaces without TLS; use an SSH tunnel or a trusted network")
+	s.logger.Printf("foxeditor-agent %s started, listening on ws://%s/ws", s.version, localListener.Addr().String())
+	if lanListener != nil {
+		s.logger.Printf("LAN TLS listener: wss://%s/ws (TLS fingerprint %s)", lanListener.Addr().String(), s.tlsIdentity.FingerprintHex())
+	}
+	if discoveryConn != nil {
+		s.logger.Printf("LAN discovery: UDP %s", discoveryConn.LocalAddr().String())
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
-	shutdownDone := make(chan struct{})
-	go func() {
-		defer close(shutdownDone)
-		<-runCtx.Done()
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = httpServer.Shutdown(shutdownCtx)
-		cancelShutdown()
-		s.closeClients()
-	}()
 
-	serveErr := httpServer.Serve(listener)
-	cancelRun()
-	<-shutdownDone
-	if errors.Is(serveErr, http.ErrServerClosed) {
-		return nil
+	var wg sync.WaitGroup
+	errCh := make(chan error, 3)
+	start := func(name string, serve func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				select {
+				case errCh <- fmt.Errorf("%s: %w", name, err):
+				default:
+				}
+			}
+		}()
 	}
-	return serveErr
+	start("local listener", func() error { return httpServer.Serve(localListener) })
+	if lanListener != nil {
+		start("LAN listener", func() error { return httpServer.Serve(lanListener) })
+	}
+	if discoveryConn != nil && discoveryServer != nil {
+		start("LAN discovery", func() error { return discoveryServer.Serve(runCtx, discoveryConn) })
+	}
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+	case runErr = <-errCh:
+		cancelRun()
+	}
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = httpServer.Shutdown(shutdownCtx)
+	cancelShutdown()
+	s.closeClients()
+	cancelRun()
+	if discoveryConn != nil {
+		_ = discoveryConn.Close()
+	}
+	wg.Wait()
+	return runErr
 }
 
 // closeClients closes all active WebSocket connections and triggers their resource cleanup.

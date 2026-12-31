@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -17,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
+	"github.com/foxterm/foxeditor-agent/internal/discovery"
 	agentfs "github.com/foxterm/foxeditor-agent/internal/fs"
 	"github.com/foxterm/foxeditor-agent/internal/lsp"
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
@@ -710,6 +714,168 @@ func TestRunGracefulShutdown(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatalf("Run did not exit promptly after cancellation")
 	}
+}
+
+// TestLANWSSAndDiscovery verifies the TLS LAN listener and authenticated UDP
+// discovery while the loopback plain listener remains available.
+func TestLANWSSAndDiscovery(t *testing.T) {
+	localPort := freeTestTCPPort(t)
+	lanPort := freeTestTCPPort(t)
+	for lanPort == localPort {
+		lanPort = freeTestTCPPort(t)
+	}
+	discoveryPort := freeTestUDPPort(t)
+	tlsDir := t.TempDir()
+
+	cfg := testConfig()
+	cfg.Port = localPort
+	cfg.LAN = config.LANConfig{
+		Enabled:          true,
+		Host:             "127.0.0.1",
+		Port:             lanPort,
+		DiscoveryEnabled: true,
+		DiscoveryPort:    discoveryPort,
+	}
+	srv, err := New(cfg, Options{Version: "test", LSPRoot: t.TempDir(), TLSDir: tlsDir})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if srv.tlsIdentity == nil {
+		t.Fatalf("LAN TLS identity was not initialized")
+	}
+	fingerprint := srv.tlsIdentity.Fingerprint
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runResult := make(chan error, 1)
+	go func() { runResult <- srv.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-runResult:
+			if err != nil {
+				t.Errorf("Run returned an error: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Errorf("Run did not stop promptly after cancellation")
+		}
+	})
+
+	// The loopback listener remains plain HTTP/WebSocket.
+	if !waitForHealth(t, fmt.Sprintf("http://127.0.0.1:%d/healthz", localPort), nil) {
+		t.Fatalf("loopback health endpoint did not become ready")
+	}
+
+	// Discovery returns the TLS port and fingerprint authenticated by the token HMAC.
+	targets := []*net.UDPAddr{{IP: net.ParseIP("127.0.0.1"), Port: discoveryPort}}
+	results, err := discovery.Discover(context.Background(), testToken, discoveryPort, 2*time.Second, targets)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected one discovered agent, got %d: %+v", len(results), results)
+	}
+	result := results[0]
+	if result.Address != "127.0.0.1" || result.Port != lanPort {
+		t.Fatalf("unexpected discovered endpoint: %+v", result)
+	}
+	if result.Fingerprint != srv.tlsIdentity.FingerprintHex() {
+		t.Fatalf("discovered fingerprint does not match the TLS identity")
+	}
+
+	// The discovered fingerprint is usable as a TLS pin for the LAN listener.
+	clientTLS := pinnedLANClientTLS(fingerprint)
+	httpsClient := &http.Client{
+		Timeout:   500 * time.Millisecond,
+		Transport: &http.Transport{TLSClientConfig: clientTLS},
+	}
+	if !waitForHealth(t, fmt.Sprintf("https://127.0.0.1:%d/healthz", lanPort), httpsClient) {
+		t.Fatalf("LAN TLS health endpoint did not become ready")
+	}
+
+	dialer := websocket.Dialer{
+		TLSClientConfig:  clientTLS,
+		HandshakeTimeout: 5 * time.Second,
+	}
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+testToken)
+	conn, response, err := dialer.Dial(fmt.Sprintf("wss://127.0.0.1:%d/ws", lanPort), header)
+	if err != nil {
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		t.Fatalf("wss Dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, message, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read ready message: %v", err)
+	}
+	var ready protocol.Envelope
+	if err := json.Unmarshal(message, &ready); err != nil {
+		t.Fatalf("parse ready message: %v", err)
+	}
+	if ready.Channel != protocol.ChannelSystem || ready.Action != protocol.ActionReady {
+		t.Fatalf("unexpected first message: %+v", ready)
+	}
+}
+
+func pinnedLANClientTLS(fingerprint [sha256.Size]byte) *tls.Config {
+	return &tls.Config{
+		// The LAN certificate is self-signed; discovery authenticates its
+		// fingerprint through the token-derived HMAC before this pin is used.
+		InsecureSkipVerify: true,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return fmt.Errorf("missing TLS certificate")
+			}
+			if sha256.Sum256(rawCerts[0]) != fingerprint {
+				return fmt.Errorf("TLS certificate fingerprint mismatch")
+			}
+			return nil
+		},
+	}
+}
+
+func freeTestTCPPort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen TCP: %v", err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	return port
+}
+
+func freeTestUDPPort(t *testing.T) int {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	port := conn.LocalAddr().(*net.UDPAddr).Port
+	_ = conn.Close()
+	return port
+}
+
+func waitForHealth(t *testing.T, url string, client *http.Client) bool {
+	t.Helper()
+	if client == nil {
+		client = &http.Client{Timeout: 300 * time.Millisecond}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		response, err := client.Get(url)
+		if err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return true
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	return false
 }
 
 // Compile-time confirmation that the constants used in tests match the production routes.

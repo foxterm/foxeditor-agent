@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
+	"github.com/foxterm/foxeditor-agent/internal/discovery"
 	"github.com/foxterm/foxeditor-agent/internal/lsp"
 	"github.com/foxterm/foxeditor-agent/internal/server"
 	"github.com/foxterm/foxeditor-agent/internal/service"
@@ -48,6 +49,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStart(args[1:], stderr)
 	case "token":
 		return runToken(args[1:], stdout, stderr)
+	case "discover":
+		return runDiscover(args[1:], stdout, stderr)
 	case "lsp":
 		return runLSP(args[1:], stdout, stderr)
 	case "doctor":
@@ -76,11 +79,16 @@ Usage:
 
 Commands:
   start [--host HOST] [--port PORT]
-        Start the agent in the foreground. Explicit --host/--port values are
-        persisted to agent.json so that "token" prints matching details.
+        Start the agent in the foreground. --host must be a loopback address;
+        LAN TLS and UDP discovery follow the "lan" section of agent.json.
+        Explicit --host/--port values are persisted to agent.json so that
+        "token" prints matching details.
   token [--rotate]
         Print Host, Port, Token and the foxeditor:// import URI.
         --rotate generates a new token; restart a running agent afterwards.
+  discover [--timeout DURATION] [--json] [--token TOKEN] [--port PORT]
+        Discover foxeditor-agent instances on the LAN over UDP and print
+        verified wss endpoints with TLS certificate fingerprints.
   lsp list
         Show installed/available language servers.
   lsp install <language>
@@ -150,7 +158,7 @@ func signalContext() (context.Context, context.CancelFunc) {
 // runStart starts the server in the foreground.
 func runStart(args []string, stderr io.Writer) int {
 	fs := newFlagSet("start", stderr)
-	host := fs.String("host", "", "listen host (default from agent.json / 127.0.0.1)")
+	host := fs.String("host", "", "loopback listen host (default from agent.json / 127.0.0.1)")
 	port := fs.Int("port", 0, "listen port (default from agent.json / 58920)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: foxeditor-agent start [--host HOST] [--port PORT]")
@@ -213,6 +221,7 @@ func runStart(args []string, stderr io.Writer) int {
 		Version: version,
 		Logger:  logger,
 		LSPRoot: store.LSPRoot(),
+		TLSDir:  store.TLSDir(),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "failed to initialize server: %v\n", err)
@@ -266,9 +275,6 @@ func runToken(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Port: %d\n", cfg.Port)
 	fmt.Fprintf(stdout, "Token: %s\n", cfg.Token)
 	fmt.Fprintf(stdout, "URI: %s\n", connectionURI(cfg))
-	if cfg.Host == "0.0.0.0" || cfg.Host == "::" {
-		fmt.Fprintln(stderr, "Note: Host is a wildcard listen address; in the import URI, replace host with a hostname or IP address that clients can reach.")
-	}
 	return 0
 }
 
@@ -276,6 +282,105 @@ func runToken(args []string, stdout, stderr io.Writer) int {
 func connectionURI(cfg *config.Config) string {
 	return fmt.Sprintf("foxeditor://connect?host=%s&port=%d&token=%s",
 		url.QueryEscape(cfg.Host), cfg.Port, url.QueryEscape(cfg.Token))
+}
+
+// runDiscover discovers foxeditor-agent instances on the LAN using UDP and
+// prints verified wss endpoints with TLS certificate fingerprints.
+func runDiscover(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("discover", stderr)
+	timeout := fs.Duration("timeout", 3*time.Second, "how long to wait for discovery replies")
+	jsonOutput := fs.Bool("json", false, "print results as JSON")
+	token := fs.String("token", "", "access token (defaults to agent.json)")
+	port := fs.Int("port", 0, "UDP discovery port (defaults to agent.json or 58920)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: foxeditor-agent discover [--timeout DURATION] [--json] [--token TOKEN] [--port PORT]")
+		fs.PrintDefaults()
+	}
+	if cont, code := parseFlagSet(fs, args); !cont {
+		return code
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "discover does not accept positional arguments")
+		return 2
+	}
+	if *timeout <= 0 {
+		fmt.Fprintln(stderr, "--timeout must be greater than zero")
+		return 2
+	}
+	if *port < 0 || *port > 65535 {
+		fmt.Fprintln(stderr, "--port must be between 1 and 65535")
+		return 2
+	}
+
+	var cfg *config.Config
+	if strings.TrimSpace(*token) == "" || *port == 0 {
+		store, storeErr := config.DefaultStore()
+		if storeErr != nil {
+			fmt.Fprintf(stderr, "unable to determine config directory: %v\n", storeErr)
+			return 1
+		}
+		_, statErr := os.Stat(store.Path())
+		if statErr == nil {
+			loaded, loadErr := store.Load()
+			if loadErr != nil {
+				fmt.Fprintf(stderr, "failed to load config: %v\n", loadErr)
+				return 1
+			}
+			cfg = loaded
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			fmt.Fprintf(stderr, "failed to read config: %v\n", statErr)
+			return 1
+		}
+	}
+	discoveryToken := strings.TrimSpace(*token)
+	if discoveryToken == "" {
+		if cfg == nil {
+			fmt.Fprintln(stderr, "no access token available; run 'foxeditor-agent token' or pass --token")
+			return 1
+		}
+		discoveryToken = cfg.Token
+	}
+	discoveryPort := *port
+	if discoveryPort == 0 {
+		if cfg != nil {
+			discoveryPort = cfg.LAN.DiscoveryPort
+		}
+		if discoveryPort == 0 {
+			discoveryPort = config.DefaultDiscoveryPort
+		}
+	}
+
+	ctx, stop := signalContext()
+	defer stop()
+	results, err := discovery.Discover(ctx, discoveryToken, discoveryPort, *timeout, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "discovery failed: %v\n", err)
+		return 1
+	}
+	if *jsonOutput {
+		if results == nil {
+			results = []discovery.Result{}
+		}
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(results); err != nil {
+			fmt.Fprintf(stderr, "failed to encode discovery results: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if len(results) == 0 {
+		fmt.Fprintln(stdout, "No agents found.")
+		return 0
+	}
+	fmt.Fprintf(stdout, "Found %d verified agent(s):\n", len(results))
+	for _, result := range results {
+		fmt.Fprintln(stdout, result.URL())
+		fmt.Fprintf(stdout, "  hostname: %s\n", result.Hostname)
+		fmt.Fprintf(stdout, "  version: %s\n", result.Version)
+		fmt.Fprintf(stdout, "  TLS fingerprint: %s\n", result.Fingerprint)
+	}
+	return 0
 }
 
 // runLSP handles lsp list / install / uninstall.

@@ -23,6 +23,7 @@ FoxEditor Agent 是 FoxEditor 原生代码编辑器的单二进制远程开发�
 - [环境要求](#环境要求)
 - [快速开始](#快速开始)
 - [安全模型](#安全模型)
+- [局域网发现](#局域网发现)
 - [CLI 参考](#cli-参考)
 - [配置](#配置)
 - [环境变量](#环境变量)
@@ -96,11 +97,11 @@ URI: foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 位十六进制
 
 把 URI 粘贴到 FoxEditor，或手动填写主机、端口与 Token。请仅在 FoxEditor 中打开该 URI，因为它包含访问密钥。
 
-`start` 在前台运行守护进程，默认监听 `127.0.0.1:58920`。
+`start` 在前台运行守护进程，默认同时提供本机 `ws://127.0.0.1:58920` 和局域网 `wss://0.0.0.0:58921`（强制 TLS），UDP 发现监听 `58920`。本机 `host` 必须保持回环地址；如需调整 LAN 监听或关闭它，请修改 `agent.json` 的 `lan` 部分。
 
 ```bash
-# 持久化监听地址（后续 token 命令会读取它）
-./bin/foxeditor-agent start --host 0.0.0.0 --port 58920
+# 发现局域网 Agent，输出已验证的 wss 端点和证书指纹
+./bin/foxeditor-agent discover
 
 # 环境体检
 ./bin/foxeditor-agent doctor
@@ -119,17 +120,66 @@ URI: foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 位十六进制
 - **随机密钥**：自动生成的 Token 由 `fxe_` 加 32 字节密码学随机数的小写十六进制组成（共 64 个十六进制字符，256 位）。
 - **文件权限**：每次加载与保存都会把 `agent.json` 收紧到 `0600`，配置目录收紧到 `0700`。
 - **防爆破**：同一源 IP 连续 5 次鉴权失败会锁定 60 秒。锁定期间即使 Token 正确也返回 HTTP `429` 与 `Retry-After`。实现故意不信任 `X-Forwarded-For`，只使用 TCP 对端地址。
-- **没有 TLS**：Agent 使用明文 `ws://`。请保持默认回环监听，或通过 SSH 隧道、VPN 等经过鉴权的加密通道访问远程主机，不要把端口直接暴露到公网。
+- **回环明文，局域网强制 TLS**：本机监听只接受回环地址并使用明文 `ws://`。局域网监听使用 `wss://`、TLS 1.2+ 和保存在 `~/.foxeditor/tls/` 下的自签 ECDSA 证书；非回环明文监听会被拒绝。客户端通过经认证的发现响应固定 SHA-256 指纹。请保持局域网防火墙关闭，不要将服务暴露到公网。
+- **发现层使用 Token 认证**：UDP 发现使用由访问 Token 派生的 HMAC-SHA256 密钥，Token 本身不会传输。客户端只接受响应 MAC 有效的回复，并在发送 Bearer Token 前固定证书指纹。详见[局域网发现](#局域网发现)。
 - **Token 权限很高**：持有 Token 即可通过 `terminal`、`task` 以 Agent 用户身份执行任意命令。`fs` 被限制在请求给出的 `workspaceRoot` 内，但终端/任务进程没有沙箱。请像对待 SSH 私钥一样对待 Token。
 - **轮换密钥**：`foxeditor-agent token --rotate` 会立即写入新 Token，但正在运行的 Agent 需要重启后才会生效。
 - **功能开关**：`enable_fs`、`enable_lsp`、`enable_terminal`、`enable_task`、`enable_installer` 可分别关闭对应通道，关闭后请求会收到 `feature_disabled`。`system` 始终可用。
 - **心跳**：服务端每 25 秒发送 ping，要求 60 秒内收到 pong；标准 WebSocket 客户端会自动回复。
+
+## 局域网发现
+
+Agent 提供两个 WebSocket 端点和一个发现应答器：
+
+- 本机：`ws://127.0.0.1:58920/ws` —— 明文，只允许回环地址。
+- 局域网：`wss://<LAN IP>:58921/ws` —— 强制 TLS；`lan.enabled` 默认为 `true`。
+- 发现：UDP `58920` —— 广播查询，单播返回经认证的应答。
+
+发现流程：
+
+1. 持有访问 Token 的客户端派生发现密钥，并向每个活动 IPv4 网卡的 UDP 58920 发送查询。内置 CLI 还会查询回环地址。
+2. Agent 校验查询报文 MAC，按来源 IP 限速，然后单播返回 Agent 版本、主机名、TLS 端口、证书指纹和响应 MAC。
+3. 客户端校验响应 MAC 与回显的 nonce，把 UDP 来源地址作为服务器地址，固定证书指纹，然后连接 `wss://<IP>:<port>/ws`。Bearer Token 只在 TLS 内发送。
+
+由于查询和响应都由 Token 派生密钥保护，发现不是无需认证的扫描：客户端必须已经持有访问 Token。Token 本身不会出现在 UDP 报文中。
+
+报文格式：
+
+```text
+查询：FEDA | ver=1 | type=1 | flags=0 | reserved=0 | nonce[16] | MAC[32]
+应答：FEDA | ver=1 | type=2 | flags=0 | reserved=0 | nonce[16] |
+      tls_port[2] | cert_fp[32] | version_len[1] | version |
+      hostname_len[1] | hostname | MAC[32]
+```
+
+- `tls_port` 为大端序。MAC 是对前面所有字节计算的 HMAC-SHA256。
+- 密钥：`master = HMAC-SHA256(token, "foxeditor-discovery-v1")`、`query_key = HMAC-SHA256(master, "query")`、`response_key = HMAC-SHA256(master, "response")`。
+- 版本字符串最长 64 字节，主机名最长 128 字节，应答保持较小。
+
+CLI：
+
+```bash
+foxeditor-agent discover
+foxeditor-agent discover --json --timeout 2s --token fxe_...
+```
+
+默认从 `agent.json` 读取 Token 与发现端口；在没有 Agent 配置的客户端机器上请传入 `--token`。
+
+TLS 身份：
+
+- 首次启动 LAN 时，Agent 写入 `~/.foxeditor/tls/server.crt` 与 `server.key`（ECDSA P-256、自签、有效期 10 年、私钥权限 `0600`）。
+- 证书 SAN 包含机器主机名、`localhost`、`127.0.0.1` 和 `::1`。客户端固定经认证发现响应中的 SHA-256 指纹，不需要公共 CA。
+- 同时删除这两个文件即可轮换身份；客户端必须重新发现新指纹。
+- 防火墙需要放行 TCP 58921 与 UDP 58920。
+
+编辑器客户端必须校验发现报文的 MAC、固定 TLS 指纹，并只在 `wss://` 内发送访问 Token。`foxeditor-agent discover` 是发现侧的参考客户端。
 
 ## CLI 参考
 
 ```text
 foxeditor-agent start [--host HOST] [--port PORT]
 foxeditor-agent token [--rotate]
+foxeditor-agent discover [--timeout DURATION] [--json] [--token TOKEN] [--port PORT]
 foxeditor-agent lsp list
 foxeditor-agent lsp install <language>
 foxeditor-agent lsp uninstall <language>
@@ -141,8 +191,9 @@ foxeditor-agent help
 
 | 命令 | 行为 |
 | --- | --- |
-| `start` | 在前台运行 WebSocket 服务，并优雅处理 `SIGINT`/`SIGTERM`。显式传入的 `--host` / `--port` 会持久化到 `agent.json`，确保之后的 `token` 输出匹配。 |
-| `token` | 输出 `Host`、`Port`、`Token` 和导入 `URI`。首次运行会自动创建配置文件。 |
+| `start` | 在前台运行本机 WebSocket 服务与 LAN TLS 监听，并优雅处理 `SIGINT`/`SIGTERM`。`--host` 必须是回环地址；LAN TLS 与发现由 `agent.json` 的 `lan` 部分配置。显式传入的 `--host` / `--port` 会持久化到 `agent.json`，确保之后的 `token` 输出匹配。 |
+| `token` | 输出回环 `Host`、`Port`、`Token` 和导入 `URI`。首次运行会自动创建配置文件。LAN 端点请使用 `discover`。 |
+| `discover` | 发送使用 Token 认证的 UDP 发现查询，输出已验证的 `wss://` 端点和 TLS 指纹。`--json` 输出 JSON 数组，`--timeout` 默认 3s，`--token` 默认读取 `agent.json`，`--port` 默认使用配置的发现端口。 |
 | `token --rotate` | 生成并持久化新 Token。关于重启运行中 Agent 的提示会写入 stderr。 |
 | `lsp list` | 列出每个语言的服务器二进制、托管安装状态、最终可用性、来源（`config`、`managed`、`path`）与解析后的路径。 |
 | `lsp install <language>` | 安装或更新语言服务器。进度写到 stderr，最终路径写到 stdout。 |
@@ -167,6 +218,13 @@ rs → rust；c、c++、cc、cxx → cpp
 {
   "host": "127.0.0.1",
   "port": 58920,
+  "lan": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 58921,
+    "discovery_enabled": true,
+    "discovery_port": 58920
+  },
   "token": "fxe_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "enable_fs": true,
   "enable_lsp": true,
@@ -191,7 +249,12 @@ rs → rust；c、c++、cc、cxx → cpp
 
 | 字段 | 说明 |
 | --- | --- |
-| `host`、`port` | 监听地址。缺省值分别为 `127.0.0.1` 和 `58920`。 |
+| `host`、`port` | 本机监听地址。`host` 必须是回环地址（`127.0.0.1`、`::1` 或 `localhost`），缺省值分别为 `127.0.0.1` 和 `58920`。 |
+| `lan.enabled` | 启用带 TLS 的局域网监听与发现应答器。默认 `true`。 |
+| `lan.host` | LAN TLS 绑定地址，默认 `0.0.0.0`（所有网卡）。 |
+| `lan.port` | LAN TLS WebSocket 端口，默认 `58921`；必须与 `port` 不同。 |
+| `lan.discovery_enabled` | 在 `lan.enabled` 为 true 时启用 UDP 发现。默认 `true`。 |
+| `lan.discovery_port` | UDP 发现端口，默认 `58920`。TCP 与 UDP 端口空间独立，因此可以与 `port` 相同。 |
 | `token` | 访问密钥。缺失时会自动生成并写回。 |
 | `enable_fs`、`enable_lsp`、`enable_terminal`、`enable_task`、`enable_installer` | 各通道开关，默认均为 `true`。旧版或部分配置中缺失的字段仍默认为 `true`。 |
 | `lsp` | 可选的按语言覆盖配置，键可以是规范语言 ID 或别名。 |
@@ -210,12 +273,13 @@ LSP 覆盖语义：
 - 缺少 Token 时自动生成并保存。
 - 每次加载都会重新把文件权限设置为 `0600`。
 - 配置写入是原子的（临时文件、`fsync`、rename）。
+- 缺失或不完整的 `lan` 对象会继承其余默认值；旧配置升级后也会自动启用 `lan.enabled = true`。
 
 ## 环境变量
 
 | 变量 | 使用者 | 用途 |
 | --- | --- | --- |
-| `FOXEDITOR_HOME` | Agent、CLI | 覆盖 `~/.foxeditor`，用于配置与语言服务器安装（服务日志仍位于服务账户的主目录下）。 |
+| `FOXEDITOR_HOME` | Agent、CLI | 覆盖 `~/.foxeditor`，用于配置、LAN TLS 身份与语言服务器安装（服务日志仍位于服务账户的主目录下）。 |
 | `SHELL` | Shell 发现 | 优先使用的登录 Shell；不可用时回退到账户数据库，再回退到 `/bin/sh`。 |
 | `GITHUB_TOKEN` | 安装器 | 查询 GitHub Releases API 获取最新 Tag 时的可选 Token。下载地址本身是公开的。 |
 | `FOXEDITOR_AGENT_PREFIX` | 安装脚本 | 安装目录。 |
@@ -232,7 +296,8 @@ Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使
 
 ### 连接与信封
 
-- 端点：`ws://<host>:<port>/ws`。
+- 本机端点：`ws://<host>:<port>/ws`（`host` 必须为回环地址）。
+- 局域网端点：`wss://<lan-host>:<lan-port>/ws`（强制 TLS）。
 - 鉴权：在 HTTP 升级请求上携带 `Authorization: Bearer <token>`。
 - 健康检查（无需鉴权）：`GET /healthz`。
 - 传输：JSON 文本帧（也接受携带 JSON 的二进制帧）。
@@ -709,12 +774,13 @@ Tag 去掉前导 `v` 后嵌入为二进制版本。一行安装脚本使用最�
 
 测试套件自包含，不依赖网络；使用 `TMPDIR` 下的临时目录。在受限环境中可以把 `TMPDIR` 设置到任意可写位置。测试覆盖：
 
-- 配置生成、安全权限、部分配置文件默认值和 Token 轮换。
+- 配置生成、安全权限、LAN 默认值/校验、部分配置文件默认值和 Token 轮换。
 - 错误码对照表的完整性、稳定排序与英文默认信息。
 - 文件系统越界约束（含符号链接逃逸）、编码、原子写入、权限保持、重命名/删除语义与防抖监听。
 - LSP `Content-Length` 解析、非法头部、通过伪 LSP 测试二进制验证的进程池、解析优先级（配置 → 托管 → 登录 PATH）、归档安全解压与安装器元数据。
 - PTY 输入输出、窗口缩放、关闭行为与退出码。
 - 任务流式输出、环境变量、直连/Shell 模式与进程组取消。
+- LAN TLS 身份生成/固定、发现报文 MAC/篡改校验、UDP 发现客户端/服务端行为与 TLS LAN 监听集成。
 - WebSocket 鉴权锁定、握手、fs 监听事件、任务/终端流、经 `/bin/cat` 往返的 LSP 帧、功能开关、未知通道与优雅关闭。
 - launchd plist XML（有 `plutil` 时运行 `plutil -lint`）、systemd 单元生成与服务状态辅助函数。
 
@@ -752,6 +818,12 @@ foxeditor-agent/
 ├── internal/server/ws_server.go    # HTTP/WS、鉴权限流、连接生命周期、路由
 ├── internal/server/handlers.go     # 通道处理器
 ├── internal/server/server_test.go
+├── internal/lan/identity.go        # 自签 LAN TLS 身份、证书生成与指纹
+├── internal/lan/identity_test.go
+├── internal/discovery/protocol.go  # UDP 发现报文格式与 HMAC 密钥
+├── internal/discovery/server.go    # 认证 UDP 发现应答器
+├── internal/discovery/client.go    # 发现查询客户端与验证结果
+├── internal/discovery/discovery_test.go
 ├── Makefile
 ├── go.mod
 ├── go.sum
@@ -760,7 +832,7 @@ foxeditor-agent/
 └── .gitignore
 ```
 
-在原始十文件结构之外追加的模块（`shellenv`、`server/handlers.go`、`lsp/doctor.go`、测试）把连接生命周期与通道请求解析分离，并让安装器、任务和诊断共享同一套 Shell 发现逻辑。
+在原始十文件结构之外追加的模块（`shellenv`、`server/handlers.go`、`lsp/doctor.go`、`lan`、`discovery`、测试）把连接生命周期与通道请求解析、LAN TLS 和 UDP 发现分离，并让安装器、任务和诊断共享同一套 Shell 发现逻辑。
 
 ## 故障排查
 
@@ -768,7 +840,9 @@ foxeditor-agent/
 - **作为服务启动后找不到 Go、npm 等工具**：先用 `doctor` 检查登录 Shell PATH。nvm/Homebrew 等通常写在交互式启动文件中，Agent 通过 `-ilc` 加载；查询失败时查看 `Shell error` 字段。
 - **语言服务器用错二进制**：用户 `lsp` 覆盖优先；查看启动结果里的 `source`。修改或删除覆盖，或提供明确的 `args`。
 - **鉴权循环 / 429**：连续 5 次失败会锁定对端 IP 60 秒，请按 `Retry-After` 等待。限流使用 TCP 对端 IP，不读取代理头。
-- **无法远程连接**：默认 `127.0.0.1` 只接受本机连接。请使用 SSH 隧道（例如 `ssh -L 58920:127.0.0.1:58920 user@host`），不要直接暴露明文 WebSocket 端口。
+- **无法远程连接**：本机监听只接受回环连接。请使用 `foxeditor-agent discover` 并连接已验证的 `wss://` 端点，或使用 SSH 隧道（例如 `ssh -L 58920:127.0.0.1:58920 user@host`）。
+- **局域网发现不到服务**：确认 `lan.enabled` 与 `lan.discovery_enabled` 为 `true`，防火墙放行 UDP 58920 与 TCP 58921，并在同一网段执行 `discover`。没有 `agent.json` 的客户端需要传 `--token`。
+- **局域网 TLS 证书错误**：LAN 证书为自签，不受系统根证书信任；客户端必须固定经认证发现返回的 SHA-256 指纹。
 - **macOS 服务启动失败**：不要加 `sudo`，确认已登录图形会话，并查看 `~/.foxeditor/logs/agent.err.log`。
 - **Linux 服务启动失败**：运行 `sudo journalctl -u foxeditor-agent -n 100 --no-pager`，确认单元中的二进制路径仍然存在且调用用户有权限访问。
 - **arm64 上的 clangd**：官方归档只有 x86_64。macOS 安装 Xcode Command Line Tools 或 `brew install llvm`；Linux 用系统包管理器安装 `clangd`。`lsp install cpp` 会检测并包装可用二进制。

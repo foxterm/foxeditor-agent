@@ -29,6 +29,9 @@ func TestLoadCreatesSecureDefaultConfig(t *testing.T) {
 	if cfg.Host != DefaultHost || cfg.Port != DefaultPort {
 		t.Fatalf("invalid default address: %s:%d", cfg.Host, cfg.Port)
 	}
+	if !cfg.LAN.Enabled || cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != DefaultLANPort || !cfg.LAN.DiscoveryEnabled || cfg.LAN.DiscoveryPort != DefaultDiscoveryPort {
+		t.Fatalf("invalid default LAN config: %+v", cfg.LAN)
+	}
 	if !cfg.EnableFS || !cfg.EnableLSP || !cfg.EnableTerminal || !cfg.EnableTask || !cfg.EnableInstaller {
 		t.Fatalf("all default feature flags should be enabled: %+v", cfg)
 	}
@@ -55,7 +58,7 @@ func TestLoadCreatesSecureDefaultConfig(t *testing.T) {
 	if err := json.Unmarshal(raw, &object); err != nil {
 		t.Fatalf("config file is not valid JSON: %v", err)
 	}
-	for _, key := range []string{"host", "port", "token", "enable_fs", "enable_lsp", "enable_terminal", "enable_task", "enable_installer"} {
+	for _, key := range []string{"host", "port", "lan", "token", "enable_fs", "enable_lsp", "enable_terminal", "enable_task", "enable_installer"} {
 		if _, ok := object[key]; !ok {
 			t.Fatalf("config file is missing field %q", key)
 		}
@@ -98,6 +101,9 @@ func TestPartialConfigMergesDefaults(t *testing.T) {
 	if cfg.EnableFS || cfg.EnableTerminal {
 		t.Fatalf("explicitly disabled flags were overwritten: %+v", cfg)
 	}
+	if !cfg.LAN.Enabled || cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != DefaultLANPort || !cfg.LAN.DiscoveryEnabled || cfg.LAN.DiscoveryPort != DefaultDiscoveryPort {
+		t.Fatalf("missing LAN settings should use defaults, got %+v", cfg.LAN)
+	}
 	if !cfg.EnableLSP || !cfg.EnableTask || !cfg.EnableInstaller {
 		t.Fatalf("unspecified flags should default to enabled: %+v", cfg)
 	}
@@ -124,6 +130,35 @@ func TestPartialConfigMergesDefaults(t *testing.T) {
 	}
 	if dirInfo.Mode().Perm() != 0o700 {
 		t.Fatalf("directory permissions should be forced to 0700 after load, got %o", dirInfo.Mode().Perm())
+	}
+}
+
+// TestPartialLANConfigMergesDefaults verifies that omitted LAN fields keep
+// defaults while explicit values override them.
+func TestPartialLANConfigMergesDefaults(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(store.Path(), []byte(`{"token":"fxe_existing","lan":{"enabled":false,"port":6002}}`), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cfg, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.LAN.Enabled {
+		t.Fatalf("explicitly disabled LAN flag was overwritten: %+v", cfg.LAN)
+	}
+	if cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != 6002 {
+		t.Fatalf("LAN defaults or overrides are wrong: %+v", cfg.LAN)
+	}
+	if !cfg.LAN.DiscoveryEnabled || cfg.LAN.DiscoveryPort != DefaultDiscoveryPort {
+		t.Fatalf("discovery defaults are wrong: %+v", cfg.LAN)
 	}
 }
 
@@ -233,6 +268,37 @@ func TestValidation(t *testing.T) {
 	cfg = &Config{Host: "127.0.0.1", Port: 1, Token: "fxe_ok"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid config should not fail: %v", err)
+	}
+	cfg = &Config{Host: "0.0.0.0", Port: 58920, Token: "fxe_ok"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatalf("non-loopback host should be rejected")
+	}
+	cfg = &Config{
+		Host:  "127.0.0.1",
+		Port:  58920,
+		Token: "fxe_ok",
+		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 58920, DiscoveryEnabled: true, DiscoveryPort: 58920},
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatalf("LAN port equal to the loopback port should be rejected")
+	}
+	cfg = &Config{
+		Host:  "127.0.0.1",
+		Port:  58920,
+		Token: "fxe_ok",
+		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 58921, DiscoveryEnabled: true, DiscoveryPort: 70000},
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatalf("invalid discovery port should be rejected")
+	}
+	cfg = &Config{
+		Host:  "127.0.0.1",
+		Port:  58920,
+		Token: "fxe_ok",
+		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 58921, DiscoveryEnabled: true, DiscoveryPort: 58920},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid LAN config should not fail: %v", err)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,12 @@ const (
 	DefaultHost = "127.0.0.1"
 	// DefaultPort is the port the FoxEditor client connects to by default.
 	DefaultPort = 58920
+	// DefaultLANHost is the default bind address for the TLS LAN listener.
+	DefaultLANHost = "0.0.0.0"
+	// DefaultLANPort is the default port for the TLS LAN listener.
+	DefaultLANPort = 58921
+	// DefaultDiscoveryPort is the default UDP port for LAN discovery.
+	DefaultDiscoveryPort = 58920
 )
 
 // LSPConfig describes a user override for the language server launch configuration of a language.
@@ -44,10 +51,20 @@ type LSPConfig struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
+// LANConfig describes the TLS LAN listener and UDP discovery settings.
+type LANConfig struct {
+	Enabled          bool   `json:"enabled"`
+	Host             string `json:"host"`
+	Port             int    `json:"port"`
+	DiscoveryEnabled bool   `json:"discovery_enabled"`
+	DiscoveryPort    int    `json:"discovery_port"`
+}
+
 // Config is the full on-disk configuration. Feature flags are at the top level and the JSON field names match the specification.
 type Config struct {
 	Host            string               `json:"host"`
 	Port            int                  `json:"port"`
+	LAN             LANConfig            `json:"lan"`
 	Token           string               `json:"token"`
 	EnableFS        bool                 `json:"enable_fs"`
 	EnableLSP       bool                 `json:"enable_lsp"`
@@ -62,8 +79,15 @@ type Config struct {
 // a cryptographic random read.
 func defaultConfig() Config {
 	return Config{
-		Host:            DefaultHost,
-		Port:            DefaultPort,
+		Host: DefaultHost,
+		Port: DefaultPort,
+		LAN: LANConfig{
+			Enabled:          true,
+			Host:             DefaultLANHost,
+			Port:             DefaultLANPort,
+			DiscoveryEnabled: true,
+			DiscoveryPort:    DefaultDiscoveryPort,
+		},
 		EnableFS:        true,
 		EnableLSP:       true,
 		EnableTerminal:  true,
@@ -114,6 +138,16 @@ func (c *Config) Normalize() {
 	if c.Port == 0 {
 		c.Port = DefaultPort
 	}
+	c.LAN.Host = strings.TrimSpace(c.LAN.Host)
+	if c.LAN.Host == "" {
+		c.LAN.Host = DefaultLANHost
+	}
+	if c.LAN.Port == 0 {
+		c.LAN.Port = DefaultLANPort
+	}
+	if c.LAN.DiscoveryPort == 0 {
+		c.LAN.DiscoveryPort = DefaultDiscoveryPort
+	}
 }
 
 // Validate checks whether the configuration is safe to run. Token only needs to be
@@ -125,8 +159,28 @@ func (c *Config) Validate() error {
 	if strings.ContainsAny(c.Host, " \t\r\n/") || strings.Contains(c.Host, "://") {
 		return fmt.Errorf("invalid host: %q", c.Host)
 	}
+	if !isLoopbackHost(c.Host) {
+		return fmt.Errorf("host must be a loopback address: %q (use lan for TLS LAN access)", c.Host)
+	}
 	if c.Port < 1 || c.Port > 65535 {
 		return fmt.Errorf("port must be between 1 and 65535, got %d", c.Port)
+	}
+	if c.LAN.Enabled {
+		if c.LAN.Host == "" {
+			return errors.New("lan.host must not be empty")
+		}
+		if strings.ContainsAny(c.LAN.Host, " \t\r\n/") || strings.Contains(c.LAN.Host, "://") {
+			return fmt.Errorf("invalid lan host: %q", c.LAN.Host)
+		}
+		if c.LAN.Port < 1 || c.LAN.Port > 65535 {
+			return fmt.Errorf("lan.port must be between 1 and 65535, got %d", c.LAN.Port)
+		}
+		if c.LAN.Port == c.Port {
+			return fmt.Errorf("lan.port must differ from port (%d)", c.Port)
+		}
+		if c.LAN.DiscoveryEnabled && (c.LAN.DiscoveryPort < 1 || c.LAN.DiscoveryPort > 65535) {
+			return fmt.Errorf("lan.discovery_port must be between 1 and 65535, got %d", c.LAN.DiscoveryPort)
+		}
 	}
 	if c.Token == "" {
 		return errors.New("token must not be empty")
@@ -135,6 +189,16 @@ func (c *Config) Validate() error {
 		return errors.New("token must not contain whitespace")
 	}
 	return nil
+}
+
+// isLoopbackHost reports whether host is a loopback hostname or IP address.
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSpace(host)
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Enabled returns the feature flag state for a channel name. The system channel is always available.
@@ -248,6 +312,9 @@ func (s *Store) Path() string { return s.path }
 
 // LSPRoot returns the root directory for managed language servers (<config dir>/lsp).
 func (s *Store) LSPRoot() string { return filepath.Join(s.dir, "lsp") }
+
+// TLSDir returns the directory holding the LAN TLS certificate and key.
+func (s *Store) TLSDir() string { return filepath.Join(s.dir, "tls") }
 
 // Load reads the config; if the file does not exist it creates a new config with a random token.
 // After a successful read, the file permissions are forced to 0600; a missing token is auto-generated

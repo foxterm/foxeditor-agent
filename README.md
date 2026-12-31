@@ -23,6 +23,7 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [Security model](#security-model)
+- [LAN discovery](#lan-discovery)
 - [CLI reference](#cli-reference)
 - [Configuration](#configuration)
 - [Environment](#environment)
@@ -96,11 +97,11 @@ URI: foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 hex characters>
 
 Paste the URI into FoxEditor or configure the host, port and token manually. Open the `foxeditor://` URI only in FoxEditor: it contains the access token.
 
-`start` runs the agent in the foreground. By default it listens on `127.0.0.1:58920`.
+`start` runs the agent in the foreground. By default it serves local clients on `ws://127.0.0.1:58920` and LAN clients on `wss://0.0.0.0:58921` with mandatory TLS; UDP discovery listens on `58920`. The local `host` must remain a loopback address. Adjust the `lan` section in `agent.json` to change the LAN listener or disable it.
 
 ```bash
-# Persist a different bind address (also used by "token")
-./bin/foxeditor-agent start --host 0.0.0.0 --port 58920
+# Discover LAN agents and print verified wss endpoints with TLS fingerprints
+./bin/foxeditor-agent discover
 
 # Inspect the environment
 ./bin/foxeditor-agent doctor
@@ -119,17 +120,66 @@ To install a local build into `~/.foxeditor/bin` through the installer, run `./s
 - **Random token.** Generated tokens are `fxe_` followed by 32 cryptographically random bytes in lowercase hex (64 characters, 256 bits).
 - **Filesystem permissions.** `agent.json` is forced to `0600` on every load and save; the configuration directory is forced to `0700`.
 - **Brute-force protection.** Five consecutive authentication failures from one source IP lock that source for 60 seconds. While locked, even a valid token receives HTTP `429` with `Retry-After`. `X-Forwarded-For` is intentionally ignored; the TCP peer address is used.
-- **No TLS.** The agent speaks plain `ws://`. Keep the default loopback binding, or reach remote hosts through an SSH tunnel, VPN or another authenticated encrypted tunnel. Do not expose the port directly to the public internet.
+- **Loopback is plain; LAN is TLS.** The local listener only accepts loopback hosts and speaks plain `ws://`. The LAN listener uses `wss://` with TLS 1.2+ and a self-signed ECDSA certificate stored under `~/.foxeditor/tls/`; non-loopback plaintext listeners are rejected. The certificate is pinned by SHA-256 fingerprint delivered through authenticated discovery. Keep the LAN firewall closed to untrusted networks; do not expose the service to the public internet.
+- **Discovery is token-authenticated.** UDP discovery uses HMAC-SHA256 keys derived from the access token; the token is never transmitted. Only replies carrying a valid response MAC are accepted, and clients must pin the reported certificate fingerprint before sending the Bearer token. See [LAN discovery](#lan-discovery).
 - **The token is powerful.** A token holder can execute arbitrary commands through `terminal` and `task` under the agent's user account. The `fs` channel confines operations to the supplied `workspaceRoot`, but terminal/task processes are not sandboxed. Treat the token like an SSH key.
 - **Token rotation.** `foxeditor-agent token --rotate` writes a new token immediately. A running agent must be restarted to pick it up.
 - **Feature switches.** `enable_fs`, `enable_lsp`, `enable_terminal`, `enable_task` and `enable_installer` disable their channels; requests receive `feature_disabled`. `system` is always enabled.
 - **Heartbeats.** The server pings every 25 seconds and expects a pong within 60 seconds. Standard WebSocket clients answer automatically.
+
+## LAN discovery
+
+The agent exposes two WebSocket endpoints and one discovery responder:
+
+- Local: `ws://127.0.0.1:58920/ws` — plaintext, loopback only.
+- LAN: `wss://<LAN IP>:58921/ws` — TLS mandatory; `lan.enabled` defaults to `true`.
+- Discovery: UDP `58920` — broadcast query and unicast authenticated reply.
+
+Discovery flow:
+
+1. A client with the access token derives discovery keys and broadcasts a query to UDP 58920 on each active IPv4 interface. The bundled CLI also queries loopback.
+2. The agent verifies the query MAC, applies a per-source rate limit and replies unicast with its agent version, hostname, TLS port, certificate fingerprint and a response MAC.
+3. The client verifies the response MAC and echoed nonce, uses the UDP source address as the host, pins the certificate fingerprint and connects to `wss://<IP>:<port>/ws`. The Bearer token is sent only inside TLS.
+
+Because both the query and response are keyed by the token, discovery is not an unauthenticated scan: the client must already have the access token. The token itself never appears in UDP packets.
+
+Wire format:
+
+```text
+Query:    FEDA | ver=1 | type=1 | flags=0 | reserved=0 | nonce[16] | MAC[32]
+Response: FEDA | ver=1 | type=2 | flags=0 | reserved=0 | nonce[16] |
+          tls_port[2] | cert_fp[32] | version_len[1] | version |
+          hostname_len[1] | hostname | MAC[32]
+```
+
+- `tls_port` is big-endian. MAC is HMAC-SHA256 over every preceding byte.
+- Keys: `master = HMAC-SHA256(token, "foxeditor-discovery-v1")`, `query_key = HMAC-SHA256(master, "query")`, `response_key = HMAC-SHA256(master, "response")`.
+- Version strings are limited to 64 bytes and hostnames to 128 bytes; replies stay small.
+
+CLI:
+
+```bash
+foxeditor-agent discover
+foxeditor-agent discover --json --timeout 2s --token fxe_...
+```
+
+By default `discover` reads the token and discovery port from `agent.json`; pass `--token` when running on a client machine without an agent config.
+
+TLS identity:
+
+- On first LAN start the agent writes `~/.foxeditor/tls/server.crt` and `server.key` (ECDSA P-256, self-signed, 10-year validity, key mode `0600`).
+- The certificate includes the machine hostname, `localhost`, `127.0.0.1` and `::1` in its SANs. Clients pin the SHA-256 fingerprint from the authenticated discovery reply, so no public CA is required.
+- Delete both files to rotate the identity; clients must rediscover the new fingerprint.
+- Allow TCP 58921 and UDP 58920 through the LAN firewall.
+
+The editor client must verify the discovery MAC, pin the TLS fingerprint and send the access token only over `wss://`. `foxeditor-agent discover` is the reference discovery client.
 
 ## CLI reference
 
 ```text
 foxeditor-agent start [--host HOST] [--port PORT]
 foxeditor-agent token [--rotate]
+foxeditor-agent discover [--timeout DURATION] [--json] [--token TOKEN] [--port PORT]
 foxeditor-agent lsp list
 foxeditor-agent lsp install <language>
 foxeditor-agent lsp uninstall <language>
@@ -141,8 +191,9 @@ foxeditor-agent help
 
 | Command | Behavior |
 | --- | --- |
-| `start` | Runs the WebSocket server in the foreground and handles `SIGINT`/`SIGTERM` gracefully. Explicit `--host` / `--port` values are persisted to `agent.json`, so a later `token` prints matching details. |
-| `token` | Prints `Host`, `Port`, `Token` and the import `URI`. Creates the config file on first use. |
+| `start` | Runs the local WebSocket server and the LAN TLS listener in the foreground and handles `SIGINT`/`SIGTERM` gracefully. `--host` must be a loopback address; LAN TLS and discovery follow the `lan` section of `agent.json`. Explicit `--host` / `--port` values are persisted to `agent.json`, so a later `token` prints matching details. |
+| `token` | Prints the loopback `Host`, `Port`, `Token` and import `URI`. Creates the config file on first use. Use `discover` for LAN endpoints. |
+| `discover` | Sends token-authenticated UDP discovery queries and prints verified `wss://` endpoints with TLS fingerprints. `--json` prints the result array, `--timeout` defaults to 3s, `--token` defaults to `agent.json`, and `--port` defaults to the configured discovery port. |
 | `token --rotate` | Generates and persists a new token. The warning about restarting a running agent is written to stderr. |
 | `lsp list` | Shows each registered language, server binary, managed install state, final availability, source (`config`, `managed`, `path`) and resolved path. |
 | `lsp install <language>` | Installs or updates a server. Progress is printed to stderr and the final path to stdout. |
@@ -167,6 +218,13 @@ Default location: `~/.foxeditor/agent.json`. Set `FOXEDITOR_HOME` to relocate th
 {
   "host": "127.0.0.1",
   "port": 58920,
+  "lan": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 58921,
+    "discovery_enabled": true,
+    "discovery_port": 58920
+  },
   "token": "fxe_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "enable_fs": true,
   "enable_lsp": true,
@@ -191,7 +249,12 @@ Field semantics:
 
 | Field | Description |
 | --- | --- |
-| `host`, `port` | Bind address. Missing host/port defaults are `127.0.0.1` and `58920`. |
+| `host`, `port` | Local listener address. `host` must be a loopback address (`127.0.0.1`, `::1` or `localhost`); missing defaults are `127.0.0.1` and `58920`. |
+| `lan.enabled` | Enables the TLS LAN listener and discovery responder. Defaults to `true`. |
+| `lan.host` | LAN TLS bind address, default `0.0.0.0` (all interfaces). |
+| `lan.port` | LAN TLS WebSocket port, default `58921`; it must differ from `port`. |
+| `lan.discovery_enabled` | Enables UDP discovery when `lan.enabled` is true. Defaults to `true`. |
+| `lan.discovery_port` | UDP discovery port, default `58920`. It may equal `port` because TCP and UDP are separate. |
 | `token` | Access token. If missing, the agent generates one and writes it back. |
 | `enable_fs`, `enable_lsp`, `enable_terminal`, `enable_task`, `enable_installer` | Per-channel switches, all `true` by default. Missing fields in an older/partial file default to `true`. |
 | `lsp` | Optional per-language overrides keyed by canonical language ID or alias. |
@@ -210,12 +273,13 @@ Startup and persistence:
 - A missing token is generated and saved.
 - The file's mode is re-applied to `0600` on every load.
 - `agent.json` writes are atomic (temporary file, `fsync`, rename).
+- A missing or partial `lan` object inherits any omitted LAN defaults; existing configs pick up `lan.enabled = true` on upgrade.
 
 ## Environment
 
 | Variable | Used by | Purpose |
 | --- | --- | --- |
-| `FOXEDITOR_HOME` | agent, CLI | Overrides `~/.foxeditor` for config and LSP installs (service logs remain under the service account's home). |
+| `FOXEDITOR_HOME` | agent, CLI | Overrides `~/.foxeditor` for config, the LAN TLS identity and LSP installs (service logs remain under the service account's home). |
 | `SHELL` | Shell discovery | Preferred login shell. Falls back to the account database and then `/bin/sh`. |
 | `GITHUB_TOKEN` | installer | Optional token for the GitHub Releases API when resolving tags. Download URLs themselves are public. |
 | `FOXEDITOR_AGENT_PREFIX` | install script | Installation directory. |
@@ -232,7 +296,8 @@ Shell PATH discovery loads the user's interactive login Shell (`-ilc`), so nvm, 
 
 ### Connection and envelope
 
-- Endpoint: `ws://<host>:<port>/ws`.
+- Local endpoint: `ws://<host>:<port>/ws` (`host` must be a loopback address).
+- LAN endpoint: `wss://<lan-host>:<lan-port>/ws` (TLS required).
 - Authentication: `Authorization: Bearer <token>` on the HTTP upgrade request.
 - Health check (no auth): `GET /healthz`.
 - Transport: JSON text frames (binary frames carrying JSON are accepted).
@@ -710,12 +775,13 @@ The tag without its leading `v` is embedded as the binary version. The one-line 
 
 The test suite is self-contained and does not require network access. It uses temporary directories from `TMPDIR`; set `TMPDIR` to any writable location when running tests in constrained environments. Tests cover:
 
-- Config generation, secure permissions, defaults for partial files and token rotation.
+- Config generation, secure permissions, LAN defaults/validation, defaults for partial files and token rotation.
 - Error-code catalog completeness, deterministic ordering and English default messages.
 - Filesystem confinement (including symlink escapes), encodings, atomic writes, permission preservation, rename/delete semantics and debounced watching.
 - LSP `Content-Length` parsing, malformed headers, process pooling through a fake LSP test binary, resolver priority (config → managed → login PATH), archive extraction safety and installer metadata.
 - PTY I/O, resize, close behavior and exit codes.
 - Task streaming, environment handling, direct/shell modes and process-group cancellation.
+- LAN TLS identity generation/pinning, discovery MAC/tamper checks, UDP discovery client/server behavior and the TLS LAN listener.
 - WebSocket auth lockout, handshake, fs watch events, task/terminal streaming, LSP framing round-trip via `/bin/cat`, feature switches, unknown channels and graceful shutdown.
 - launchd plist XML (`plutil -lint` when available), systemd unit generation and service-state helpers.
 
@@ -753,6 +819,12 @@ foxeditor-agent/
 ├── internal/server/ws_server.go    # HTTP/WS, auth limiter, client lifecycle, routing
 ├── internal/server/handlers.go     # channel handlers
 ├── internal/server/server_test.go
+├── internal/lan/identity.go        # self-signed LAN TLS identity, certificate generation and fingerprint
+├── internal/lan/identity_test.go
+├── internal/discovery/protocol.go  # UDP discovery packet format and HMAC keys
+├── internal/discovery/server.go    # authenticated UDP discovery responder
+├── internal/discovery/client.go    # discovery query client and verified results
+├── internal/discovery/discovery_test.go
 ├── Makefile
 ├── go.mod
 ├── go.sum
@@ -761,7 +833,7 @@ foxeditor-agent/
 └── .gitignore
 ```
 
-The extra modules beyond the original ten-file layout (`shellenv`, `server/handlers.go`, `lsp/doctor.go`, tests) keep the connection lifecycle separate from channel-specific request parsing and shared the Shell discovery logic between installers, tasks and diagnostics.
+The extra modules beyond the original ten-file layout (`shellenv`, `server/handlers.go`, `lsp/doctor.go`, `lan`, `discovery`, tests) keep the connection lifecycle separate from channel-specific request parsing, LAN TLS and UDP discovery, and shared the Shell discovery logic between installers, tasks and diagnostics.
 
 ## Troubleshooting
 
@@ -769,7 +841,9 @@ The extra modules beyond the original ten-file layout (`shellenv`, `server/handl
 - **Tools not found when launched as a service**: verify the login Shell PATH with `doctor`. nvm/Homebrew PATH entries usually live in interactive startup files; the agent loads them through `-ilc`. Check the `Shell error` field if the query fails.
 - **Language server uses the wrong binary**: user `lsp` overrides take priority; inspect `source` in the start result. Remove or correct the override, or provide explicit `args`.
 - **Authentication loop / 429**: five failures lock the peer IP for 60 seconds. Wait for `Retry-After`. The limiter uses the TCP peer IP, not proxy headers.
-- **Remote connection impossible**: the default host `127.0.0.1` only accepts local connections. Use an SSH tunnel (for example `ssh -L 58920:127.0.0.1:58920 user@host`) instead of exposing the plain WebSocket port.
+- **Remote connection impossible**: the local listener only accepts loopback connections. Use `foxeditor-agent discover` and connect to the verified `wss://` endpoint, or use an SSH tunnel (for example `ssh -L 58920:127.0.0.1:58920 user@host`).
+- **LAN discovery finds nothing**: confirm `lan.enabled` and `lan.discovery_enabled` are true, allow UDP 58920 and TCP 58921 through the firewall, and run `discover` on the same subnet. Clients without `agent.json` need `--token`.
+- **TLS certificate errors on LAN**: the LAN certificate is self-signed and not trusted by system roots; clients must pin the SHA-256 fingerprint returned by authenticated discovery.
 - **macOS service fails to start**: run `foxeditor-agent service install` without `sudo`, make sure you are logged into the GUI session, and inspect `~/.foxeditor/logs/agent.err.log`.
 - **Linux service fails to start**: run `sudo journalctl -u foxeditor-agent -n 100 --no-pager`; make sure the binary path in the unit still exists and the invoking user has access to it.
 - **clangd on arm64**: official upstream archives are x86_64-only. Install Xcode Command Line Tools or `brew install llvm` on macOS; install `clangd` with your package manager on Linux. `lsp install cpp` detects and wraps the available binary.

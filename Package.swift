@@ -1,14 +1,13 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// This manifest exposes the Go Mobile-built XCFramework to Swift Package
-// Manager. Run `make client` in this repository first so that
-// dist/FoxEditorAgent.xcframework exists. The XCFramework is a local build
-// artifact and is not committed to git.
+// This manifest exposes the Go Mobile-built XCFramework in
+// dist/FoxEditorAgent.xcframework to Swift Package Manager. The framework is
+// checked in, so the package can be used directly from a checkout (as a local
+// package or a Git dependency). Run `make client` to rebuild it after changing
+// the Go client.
 //
-// For remote distribution, zip the XCFramework, publish it as a release asset
-// and replace the local binaryTarget below with a url/checksum pair. Keep the
-// iOS and macOS platform versions in sync with
+// Keep the iOS and macOS platform versions in sync with
 // FOXEDITOR_CLIENT_IOS_VERSION and FOXEDITOR_CLIENT_MACOS_VERSION in
 // scripts/build-client.sh (defaults: iOS 14.0 and macOS 14.0).
 let package = Package(

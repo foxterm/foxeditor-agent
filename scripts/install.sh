@@ -20,9 +20,13 @@
 #   curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --from-source
 #
 # The script asks for a language and install method when an interactive
-# terminal is available. In non-interactive environments use --lang en|zh or
-# FOXEDITOR_LANG, and --binary/--from-source to choose a method. Default
-# install prefix: ~/.foxeditor/bin.
+# terminal is available. When run from a checkout that contains
+# dist/foxeditor-agent-<platform> (for example after "make dist"), that
+# prebuilt binary is used automatically in non-interactive runs and is the
+# default method in interactive runs. Pass --release to force the latest
+# release, or --binary/--from-source to choose another method. In
+# non-interactive environments use --lang en|zh or FOXEDITOR_LANG.
+# Default install prefix: ~/.foxeditor/bin.
 set -euo pipefail
 
 REPO_URL="https://github.com/foxterm/foxeditor-agent"
@@ -38,6 +42,7 @@ PREFIX="${FOXEDITOR_AGENT_PREFIX:-${HOME}/.foxeditor/bin}"
 INSTALL_SERVICE=0
 FORCE=0
 FROM_SOURCE=0
+RELEASE_ONLY=0
 EXPLICIT_BINARY=""
 RELEASE_BASE="${FOXEDITOR_AGENT_RELEASE_URL:-}"
 SOURCE_VERSION="${FOXEDITOR_AGENT_VERSION:-0.1.0}"
@@ -157,27 +162,33 @@ choose_install_method() {
 	if ! is_interactive_tty; then
 		return 0
 	fi
-	local choice="" binary_input="" default_binary="" prompt=""
+	local choice="" binary_input="" default_binary="" prompt="" default_choice="3"
+	if [ -n "${DIST_BINARY:-}" ]; then
+		default_choice="1"
+	fi
 	echo ""
 	say "Select install method:" "请选择安装方式："
 	say "  1) Prebuilt binary (local path or URL)" "  1) 已编译好的二进制（本地路径或 URL）"
 	say "  2) Build from source (local checkout or git clone)" "  2) 源码编译安装（本地源码或自动克隆）"
 	say "  3) Download latest release" "  3) 下载最新 Release"
 	if [ "$LANG_CODE" = "zh" ]; then
-		prompt="请选择 [3]: "
+		prompt="请选择 [${default_choice}]: "
 	else
-		prompt="Choice [3]: "
+		prompt="Choice [${default_choice}]: "
 	fi
 	printf '%s' "$prompt" > /dev/tty || true
 	if ! IFS= read -r choice < /dev/tty; then
 		choice=""
 	fi
 	printf '\n' > /dev/tty || true
+	if [ -z "$choice" ]; then
+		choice="$default_choice"
+	fi
 	case "$choice" in
 		1|binary|prebuilt|local)
 			if [ -n "$PROJECT_DIR" ]; then
-				if [ -f "${PROJECT_DIR}/dist/foxeditor-agent-${PLATFORM}" ]; then
-					default_binary="${PROJECT_DIR}/dist/foxeditor-agent-${PLATFORM}"
+				if [ -n "${DIST_BINARY:-}" ]; then
+					default_binary="$DIST_BINARY"
 				elif [ -f "${PROJECT_DIR}/bin/foxeditor-agent" ]; then
 					default_binary="${PROJECT_DIR}/bin/foxeditor-agent"
 				fi
@@ -207,7 +218,7 @@ choose_install_method() {
 		2|source|from-source)
 			FROM_SOURCE=1
 			;;
-		""|3|release|latest)
+		3|release|latest)
 			;;
 		*)
 			say_err "error: invalid install method: %s" "错误：无效的安装方式：%s" "$choice"
@@ -244,6 +255,7 @@ usage() {
   --service          安装并启动 launchd/systemd 服务
   --no-service       不安装服务（默认）
   --from-source      从本地源码或自动克隆的仓库构建并安装
+  --release          即使存在本地 dist 二进制也强制使用最新 Release
   --force            即使已安装目标版本也重新安装（Release 方式）
   -h, --help         显示帮助
 
@@ -258,9 +270,10 @@ usage() {
   FOXEDITOR_AGENT_SHA256      下载二进制或归档的可选期望 SHA-256
 
 安装方式：
+  - 在包含 dist/foxeditor-agent-<platform> 的源码目录中运行时，非交互会直接使用该预编译二进制，交互式安装方式提示也把它作为默认值。
+  - 指定 --binary、--from-source 或 --release 会跳过安装方式选择。
   - 交互式终端会先选语言，再选择安装方式：1) 已编译好的二进制，2) 源码编译，3) 下载最新 Release。
-  - 指定 --binary 或 --from-source 会跳过安装方式选择。
-  - 无终端且未指定安装方式选项或环境变量时，使用最新 Release。
+  - 无终端、没有本地 dist 二进制且未指定安装方式选项或环境变量时，使用最新 Release。
 
 升级行为：
   - 从 Release 的 VERSION 资产读取最新版本。
@@ -297,6 +310,7 @@ Options:
   --service          Install and start the launchd/systemd service
   --no-service       Do not install a service (default)
   --from-source      Build and install from a local checkout or a cloned repository
+  --release          Force the latest release even when a local dist binary exists
   --force            Reinstall even when the target version is already present (release method)
   -h, --help         Show this help
 
@@ -312,10 +326,14 @@ Environment:
   FOXEDITOR_AGENT_SHA256       Optional expected SHA-256 for a downloaded binary or archive
 
 Install methods:
+  - When run from a checkout containing dist/foxeditor-agent-<platform>, that
+    prebuilt binary is used automatically in non-interactive runs and is the
+    default in the interactive method prompt.
+  - --binary, --from-source and --release skip the method prompt.
   - Interactive terminals prompt for the language first, then for the method:
     1) prebuilt binary, 2) build from source, 3) download latest release.
-  - --binary and --from-source skip the method prompt.
-  - Without a terminal and without a method option or environment setting, the latest release is used.
+  - Without a terminal, a local dist binary, or a method option or environment
+    setting, the latest release is used.
 
 Upgrade behaviour:
   - The latest release version is read from the release's VERSION asset.
@@ -347,6 +365,14 @@ detect_platform() {
 			;;
 	esac
 	printf '%s-%s\n' "$os" "$arch"
+}
+
+# local_dist_binary prints the prebuilt platform binary written by "make dist"
+# when this script runs from a repository checkout.
+local_dist_binary() {
+	if [ -n "$PROJECT_DIR" ] && [ -f "${PROJECT_DIR}/dist/foxeditor-agent-${PLATFORM}" ]; then
+		printf '%s\n' "${PROJECT_DIR}/dist/foxeditor-agent-${PLATFORM}"
+	fi
 }
 
 verify_sha256() {
@@ -741,6 +767,10 @@ while [ "$#" -gt 0 ]; do
 			FROM_SOURCE=1
 			shift
 			;;
+		--release)
+			RELEASE_ONLY=1
+			shift
+			;;
 		--force)
 			FORCE=1
 			shift
@@ -761,6 +791,10 @@ if [ -n "$EXPLICIT_BINARY" ] && [ "$FROM_SOURCE" -eq 1 ]; then
 	say_err "error: --binary and --from-source cannot be used together" "错误：--binary 与 --from-source 不能同时使用"
 	exit 2
 fi
+if [ "$RELEASE_ONLY" -eq 1 ] && { [ -n "$EXPLICIT_BINARY" ] || [ "$FROM_SOURCE" -eq 1 ] || [ -n "${FOXEDITOR_AGENT_BINARY:-}" ]; }; then
+	say_err "error: --release cannot be combined with --binary, --from-source or FOXEDITOR_AGENT_BINARY" "错误：--release 不能与 --binary、--from-source 或 FOXEDITOR_AGENT_BINARY 同时使用"
+	exit 2
+fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/foxeditor-agent-install.XXXXXX")"
 PLATFORM="$(detect_platform)"
@@ -768,11 +802,18 @@ SKIP_BINARY=0
 SKIP_REASON_EN=""
 SKIP_REASON_ZH=""
 INSTALLED="$(installed_version || true)"
+DIST_BINARY="$(local_dist_binary || true)"
 
 # Ask for an install method only when neither an option nor an environment
-# variable already selected one.
-if [ -z "$EXPLICIT_BINARY" ] && [ -z "${FOXEDITOR_AGENT_BINARY:-}" ] && [ "$FROM_SOURCE" -eq 0 ] && [ -z "$RELEASE_BASE" ]; then
-	choose_install_method
+# variable already selected one. A local dist binary is preferred
+# automatically in non-interactive runs; interactive runs default to it in
+# the method prompt.
+if [ -z "$EXPLICIT_BINARY" ] && [ -z "${FOXEDITOR_AGENT_BINARY:-}" ] && [ "$FROM_SOURCE" -eq 0 ] && [ "$RELEASE_ONLY" -eq 0 ] && [ -z "$RELEASE_BASE" ]; then
+	if [ -n "$DIST_BINARY" ] && ! is_interactive_tty; then
+		EXPLICIT_BINARY="$DIST_BINARY"
+	else
+		choose_install_method
+	fi
 fi
 
 if [ -n "$EXPLICIT_BINARY" ]; then

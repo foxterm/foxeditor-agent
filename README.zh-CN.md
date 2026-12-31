@@ -72,7 +72,7 @@ curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/script
 curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
 ```
 
-在交互式终端中，安装脚本会先让你选择脚本语言（English 或 简体中文），再选择安装方式：预编译二进制、源码编译或最新 Release。提示通过 `/dev/tty` 读写，因此 `curl … | bash` 管道方式同样可以交互选择。无人值守场景请传入 `--lang en|zh` 或设置 `FOXEDITOR_LANG`，并用 `--binary`/`--from-source` 或对应环境变量选择安装方式；无终端且未指定安装方式选项或环境变量时使用最新 Release。
+在交互式终端中，安装脚本会先让你选择脚本语言（English 或 简体中文），再选择安装方式：预编译二进制、源码编译或最新 Release。提示通过 `/dev/tty` 读写，因此 `curl … | bash` 管道方式同样可以交互选择。无人值守场景请传入 `--lang en|zh` 或设置 `FOXEDITOR_LANG`，并用 `--binary`/`--from-source`/`--release` 或对应环境变量选择安装方式；无终端且未指定安装方式选项或环境变量时，若在包含 `dist/foxeditor-agent-<platform>` 的源码目录中运行则使用该二进制，否则使用最新 Release。
 
 使用 Release 方式时，安装脚本会识别 macOS/Linux 与 amd64/arm64，下载当前平台的最新 GitHub Release，校验 SHA-256 后安装到 `~/.foxeditor/bin/foxeditor-agent`。再次执行同一条命令即可升级：脚本把已安装版本与 Release 的 `VERSION` 资产比较，已是最新时跳过下载，替换二进制后重启正在运行的服务。已有的 `agent.json`、已安装的语言服务器和其他用户数据都会保留。预编译二进制可通过 `--binary <路径|URL>` 安装；源码编译使用 `--from-source`（本地源码目录，管道运行时会自动克隆仓库）。
 
@@ -555,6 +555,8 @@ make client-tools   # install gomobile/gobind matching mobilebuild/go.mod
 make client         # dist/FoxEditorAgent.xcframework
 ```
 
+构建出的 XCFramework 会提交到 `dist/FoxEditorAgent.xcframework`，因此 SwiftPM 使用方无需运行这个仅限 macOS 的构建。
+
 构建脚本会把 `GOBIN` 加入 `PATH`，在 `xcode-select` 指向 CommandLineTools 时选择完整 Xcode，校验 Go Mobile 工具版本，并且只在构建成功后替换输出。默认最低部署目标为 iOS 14.0 与 macOS 14.0。构建会移除符号表和调试信息、裁剪构建路径，并移除已弃用的嵌入 Bitcode，使 XCFramework 体积约减半。常用覆盖变量包括 `FOXEDITOR_CLIENT_TARGETS`、`FOXEDITOR_CLIENT_OUTPUT`、`FOXEDITOR_CLIENT_PREFIX`、`FOXEDITOR_CLIENT_IOS_VERSION`、`FOXEDITOR_CLIENT_MACOS_VERSION` 与 `FOXEDITOR_CLIENT_VERBOSE=1`。
 
 将 XCFramework 添加到 Xcode target 的 **Frameworks, Libraries, and Embedded Content**，并选择 **Do Not Embed**（它是静态库），然后导入：
@@ -565,7 +567,7 @@ import FoxEditorAgent
 
 ### Swift Package Manager
 
-仓库根目录还包含 `Package.swift`，把 `FoxEditorAgent` 产品暴露为本地 binary target。请先执行 `make client`，然后在使用方的 `Package.swift` 中加入本地包：
+仓库根目录还包含 `Package.swift`，把 `FoxEditorAgent` 产品暴露为 Swift Package binary target。在使用方的 `Package.swift` 中加入该包：
 
 ```swift
 dependencies: [
@@ -581,7 +583,7 @@ targets: [
 ]
 ```
 
-包标识为 `foxeditor-agent`，产品名为 `FoxEditorAgent`。manifest 声明 iOS 14.0 与 macOS 14.0。由于 `dist/` 被 git 忽略，新克隆的仓库必须先构建 XCFramework，SwiftPM 才能解析该 package。通过远程 `.package(url:)` 依赖使用需要把 zip 后的 XCFramework 作为 Release asset 发布，并把 manifest 切换为 `url`/`checksum`；当前尚未发布此类 Release asset。
+包标识为 `foxeditor-agent`，产品名为 `FoxEditorAgent`。manifest 声明 iOS 14.0 与 macOS 14.0。XCFramework 已提交在 `dist/` 下，因此新克隆的仓库可直接解析该 package，并可作为本地包或指向本仓库的 Git 依赖使用。修改 Go 客户端后请用 `make client` 重新构建并提交结果；使用方无需自行构建。
 
 默认 Swift 类前缀为 `FoxEditorAgent`，事件处理器协议为 `FoxEditorAgentEventHandlerProtocol`。生成的构造器 `FoxEditorAgentClient(token)` 与顶层函数 `FoxEditorAgentNewClient(token)` 都是可选的。最小回环连接示例：
 
@@ -735,6 +737,8 @@ curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/script
 
 ```bash
 scripts/install.sh --help
+# 存在 dist/foxeditor-agent-<platform> 时自动使用；--release 强制使用最新 Release
+scripts/install.sh
 scripts/install.sh --from-source --service
 scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
 ```
@@ -765,22 +769,23 @@ FOXEDITOR_LANG=zh ./scripts/install.sh
 
 ### 安装方式选择
 
-- 存在控制终端时，脚本会在语言选择后提示：`1) 预编译二进制`、`2) 源码编译`、`3) 下载最新 Release`；直接回车默认最新 Release。
-- `--binary <路径|URL>` 与 `--from-source` 会跳过安装方式选择。`FOXEDITOR_AGENT_BINARY` 与 `FOXEDITOR_AGENT_RELEASE_URL` 也会隐式指定方式。
-- 无终端且未指定安装方式选项或环境变量时，使用最新 Release。
+- 存在控制终端时，脚本会在语言选择后提示：`1) 预编译二进制`、`2) 源码编译`、`3) 下载最新 Release`；若当前源码目录存在 `dist/foxeditor-agent-<platform>`，直接回车默认使用该预编译二进制，否则默认最新 Release。
+- `--binary <路径|URL>`、`--from-source` 与 `--release` 会跳过安装方式选择。`FOXEDITOR_AGENT_BINARY` 与 `FOXEDITOR_AGENT_RELEASE_URL` 也会隐式指定方式。
+- 无终端且未指定安装方式选项或环境变量时，若在包含 `dist/foxeditor-agent-<platform>` 的源码目录中运行则自动使用该二进制，否则使用最新 Release。
 - 选择预编译二进制时，可输入本地路径或 HTTP(S) URL；若当前源码目录存在 `dist/foxeditor-agent-<platform>` 或 `bin/foxeditor-agent`，会作为默认值。
 - 源码编译在含 `go.mod` 的本地源码目录直接构建；否则克隆 `FOXEDITOR_AGENT_REPO`（可选 `FOXEDITOR_AGENT_SOURCE_REF`）。需要 Go 1.23+，克隆时需要 git。
 
-选项：`--lang <en|zh>`、`--binary <路径|URL>`、`--prefix <dir>`、`--service`、`--no-service`、`--from-source`、`--force`（Release 方式）、`-h/--help`。
+选项：`--lang <en|zh>`、`--binary <路径|URL>`、`--prefix <dir>`、`--service`、`--no-service`、`--from-source`、`--release`、`--force`（Release 方式）、`-h/--help`。
 
 环境变量：`FOXEDITOR_LANG`（脚本语言）、`FOXEDITOR_AGENT_PREFIX`、`FOXEDITOR_AGENT_BINARY`、`FOXEDITOR_AGENT_REPO`、`FOXEDITOR_AGENT_SOURCE_REF`、`FOXEDITOR_AGENT_RELEASE_URL`、`FOXEDITOR_AGENT_VERSION`、`FOXEDITOR_AGENT_SHA256`。
 
 安装方式明细：
 
-1. `--binary <路径|URL>`：安装提供的预编译二进制（始终替换当前版本）。URL 会被下载；gzip tar 归档会被解压并安装其中的根目录 `foxeditor-agent`。可用 `FOXEDITOR_AGENT_SHA256` 校验下载文件。
-2. `--from-source`：本地源码目录含 `go.mod` 时直接构建；否则克隆 `FOXEDITOR_AGENT_REPO`（可选 `FOXEDITOR_AGENT_SOURCE_REF`）。需要 Go 1.23+，克隆需要 git；版本来自 `FOXEDITOR_AGENT_VERSION`（默认 `0.1.0`）。
-3. `FOXEDITOR_AGENT_BINARY`：预编译二进制路径或 URL，在未指定安装方式参数时使用。
-4. Release 下载：设置了 `FOXEDITOR_AGENT_RELEASE_URL` 时使用该地址，否则使用官方 `https://github.com/foxterm/foxeditor-agent/releases/latest/download`。
+1. 本地 dist 二进制：在包含 `dist/foxeditor-agent-<platform>` 的源码目录中运行时（例如执行 `make dist` 后），非交互运行会自动使用该二进制，交互式安装方式提示也把它作为默认值；传入 `--release` 可强制改用最新 Release。
+2. `--binary <路径|URL>`：安装提供的预编译二进制（始终替换当前版本）。URL 会被下载；gzip tar 归档会被解压并安装其中的根目录 `foxeditor-agent`。可用 `FOXEDITOR_AGENT_SHA256` 校验下载文件。
+3. `--from-source`：本地源码目录含 `go.mod` 时直接构建；否则克隆 `FOXEDITOR_AGENT_REPO`（可选 `FOXEDITOR_AGENT_SOURCE_REF`）。需要 Go 1.23+，克隆需要 git；版本来自 `FOXEDITOR_AGENT_VERSION`（默认 `0.1.0`）。
+4. `FOXEDITOR_AGENT_BINARY`：预编译二进制路径或 URL，在未指定安装方式参数时使用。
+5. Release 下载：设置了 `FOXEDITOR_AGENT_RELEASE_URL` 时使用该地址，否则使用官方 `https://github.com/foxterm/foxeditor-agent/releases/latest/download`。
 
 发布目录需要提供：
 
@@ -838,7 +843,7 @@ GitHub Actions 工作流位于 `.github/workflows/`：
 - `ci.yml` 在 Ubuntu 上构建并上传四平台发布归档；为加快构建，CI 中有意跳过测试。
 - `release.yml` 在推送 `v*` Tag 时运行：用 Tag 元数据构建全部发布归档，并创建包含归档、校验文件、`VERSION` 与 `SHA256SUMS` 的 GitHub Release；发布过程不运行测试。
 
-Go Mobile 客户端 XCFramework 通过 `make client` 在 macOS 本地构建，不包含在 Linux CI 工作流中。
+Go Mobile 客户端 XCFramework 通过 `make client` 在 macOS 本地构建，不包含在 Linux CI 工作流中。构建出的框架会提交到 `dist/FoxEditorAgent.xcframework`，因此 SwiftPM 使用方可以直接使用该 package。
 
 GitHub Actions 工作流当前会跳过测试；打 Tag 前请在本地运行 `make check` 与 `make test-race`。`bash -n scripts/install.sh` 也是一个快速本地检查。
 
@@ -910,7 +915,8 @@ foxeditor-agent/
 ├── internal/discovery/client.go    # 发现查询客户端与验证结果
 ├── internal/discovery/discovery_test.go
 ├── Makefile
-├── Package.swift                   # Swift Package Manager manifest（本地 XCFramework binary target）
+├── Package.swift                   # Swift Package Manager manifest（已提交的 XCFramework binary target）
+├── dist/FoxEditorAgent.xcframework  # 已提交的 SwiftPM binary target（用 make client 重新构建）
 ├── go.mod
 ├── go.sum
 ├── README.md

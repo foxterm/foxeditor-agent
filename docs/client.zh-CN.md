@@ -42,6 +42,8 @@ make client
 dist/FoxEditorAgent.xcframework
 ```
 
+生成的框架会提交到 `dist/`，因此 SwiftPM 使用方无需运行这个仅限 macOS 的构建；修改 Go 客户端后请重新构建并提交。
+
 `make` 会把配置的 Go 可执行文件和输出路径传给 `scripts/build-client.sh`。脚本会：
 
 1. 选择 `mobilebuild` 所需的 Go 工具链。
@@ -98,7 +100,7 @@ XCFramework 的构建仅在本地 macOS 上进行，不包含在 Linux CI 工作
 
 ### Swift Package Manager
 
-仓库根目录包含 `Package.swift`，把框架暴露为 `FoxEditorAgent` 库产品。它的 binary target 指向本地构建的 `dist/FoxEditorAgent.xcframework`，因此请先执行 `make client`。
+仓库根目录包含 `Package.swift`，把框架暴露为 `FoxEditorAgent` 库产品。它的 binary target 指向已提交的 `dist/FoxEditorAgent.xcframework`，因此新克隆的仓库无需先构建框架即可解析该 package。
 
 在使用方的 `Package.swift` 中加入本地包与产品：
 
@@ -116,11 +118,11 @@ targets: [
 ]
 ```
 
-请根据使用方仓库位置调整相对路径。包标识为 `foxeditor-agent`（仓库目录名），产品名为 `FoxEditorAgent`。之后照常 `import FoxEditorAgent`。
+请根据使用方仓库位置调整相对路径，也可以把本仓库作为 Git 依赖引用。包标识为 `foxeditor-agent`（仓库目录名），产品名为 `FoxEditorAgent`。之后照常 `import FoxEditorAgent`。
 
 使用方 target 至少需要支持 iOS 14.0 或 macOS 14.0，以匹配 manifest。在 Xcode 中，也可以把同一仓库作为本地 package 添加，并链接 `FoxEditorAgent` 产品。
 
-XCFramework 是本地构建产物，`dist/` 已被 git 忽略。新克隆的仓库必须先运行 `make client`，SwiftPM 才能解析该 package。如果希望通过远程 `.package(url:)` 依赖使用，需要把 zip 后的 XCFramework 作为 Release asset 发布，并把 `Package.swift` 中的本地 `binaryTarget` 替换为 `url`/`checksum`。当前仓库尚未发布此类 Release asset。
+XCFramework 已提交在 `dist/FoxEditorAgent.xcframework`。新克隆的仓库可直接解析该 package，不需要 Release asset，也不需要本地构建。修改 Go 客户端后，请运行 `make client` 并提交更新后的框架。
 
 ## Swift API 命名与签名
 

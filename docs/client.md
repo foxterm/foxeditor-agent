@@ -53,6 +53,10 @@ The output is:
 dist/FoxEditorAgent.xcframework
 ```
 
+The generated framework is committed under `dist/`, so SwiftPM consumers can
+use the package without running this macOS-only build. Rebuild and commit it
+after changing the Go client.
+
 `make` passes the configured Go executable and output path to
 `scripts/build-client.sh`. The script:
 
@@ -121,8 +125,9 @@ workflow.
 ### Swift Package Manager
 
 The repository root contains a `Package.swift` that exposes the framework as the
-`FoxEditorAgent` library product. Its binary target points at the locally built
-`dist/FoxEditorAgent.xcframework`, so run `make client` first.
+`FoxEditorAgent` library product. Its binary target points at the checked-in
+`dist/FoxEditorAgent.xcframework`, so the package resolves from a fresh
+checkout without building the framework.
 
 In a consuming `Package.swift`, add the local package and product:
 
@@ -140,20 +145,19 @@ targets: [
 ]
 ```
 
-Adjust the relative path for the consuming checkout. The package identity is
-`foxeditor-agent` (the repository directory name) and the product is
-`FoxEditorAgent`. Then use `import FoxEditorAgent` as usual.
+Adjust the relative path for the consuming checkout, or reference this
+repository as a Git dependency. The package identity is `foxeditor-agent` (the
+repository directory name) and the product is `FoxEditorAgent`. Then use
+`import FoxEditorAgent` as usual.
 
 The consumer target must support at least iOS 14.0 or macOS 14.0, matching the
 manifest. In Xcode, add the same package as a local package dependency and link
 the `FoxEditorAgent` product.
 
-The XCFramework is a local build artifact and `dist/` is ignored by git. A fresh
-clone must run `make client` before SwiftPM can resolve the package. To consume
-the package through a remote `.package(url:)` dependency, publish a zipped
-XCFramework as a release asset and replace the local `binaryTarget` in
-`Package.swift` with a `url`/`checksum` pair. This repository does not currently
-publish such a release asset.
+The XCFramework is checked in under `dist/FoxEditorAgent.xcframework`. A fresh
+clone therefore resolves the package directly; no release asset or local build
+is required. After changing the Go client, run `make client` and commit the
+updated framework.
 
 ## Swift API shape
 

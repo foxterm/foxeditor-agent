@@ -1,0 +1,8 @@
+framework module "FoxEditorAgent" {
+	header "ref.h"
+    header "FoxEditorAgent.objc.h"
+    header "Universe.objc.h"
+    header "FoxEditorAgent.h"
+
+    export *
+}

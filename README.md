@@ -72,7 +72,7 @@ Install and start the system service in the same command:
 curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
 ```
 
-On an interactive terminal the installer first asks for the script language (English or 简体中文), then for the install method: prebuilt binary, source build, or latest release. The prompts read from `/dev/tty`, so they also work when the script is piped into `bash`. For unattended use pass `--lang en|zh` or set `FOXEDITOR_LANG`, and choose a method with `--binary`/`--from-source` or their environment variables; without a terminal and without a method option or environment setting, the latest release is used.
+On an interactive terminal the installer first asks for the script language (English or 简体中文), then for the install method: prebuilt binary, source build, or latest release. The prompts read from `/dev/tty`, so they also work when the script is piped into `bash`. For unattended use pass `--lang en|zh` or set `FOXEDITOR_LANG`, and choose a method with `--binary`/`--from-source`/`--release` or their environment variables; without a terminal and without a method option or environment setting, the installer uses `dist/foxeditor-agent-<platform>` when it runs from a checkout that has one, and otherwise the latest release.
 
 For a release install, the installer detects macOS/Linux and amd64/arm64, downloads the latest GitHub Release for the current platform, verifies its SHA-256 checksum and installs to `~/.foxeditor/bin/foxeditor-agent`. Re-running the same command upgrades an existing installation: it compares the installed version with the release's `VERSION` asset, skips the download when already current, and restarts a running service after replacing the binary. Existing `agent.json`, installed language servers and other user data are preserved. A prebuilt binary can be installed with `--binary <path|url>`; source builds use `--from-source` (a local checkout, or an automatic clone when the script is piped).
 
@@ -556,6 +556,8 @@ make client-tools   # install gomobile/gobind matching mobilebuild/go.mod
 make client         # dist/FoxEditorAgent.xcframework
 ```
 
+The built XCFramework is committed under `dist/FoxEditorAgent.xcframework` so that SwiftPM consumers can use the package without running this macOS-only build.
+
 The build script adds `GOBIN` to `PATH`, selects a full Xcode developer directory even when `xcode-select` points at CommandLineTools, verifies the Go Mobile tool versions, and only replaces the output after a successful build. The default minimum deployment targets are iOS 14.0 and macOS 14.0. Symbol tables and debug information are stripped, build paths are trimmed, and deprecated embedded Bitcode is removed, roughly halving the XCFramework size. Useful overrides include `FOXEDITOR_CLIENT_TARGETS`, `FOXEDITOR_CLIENT_OUTPUT`, `FOXEDITOR_CLIENT_PREFIX`, `FOXEDITOR_CLIENT_IOS_VERSION`, `FOXEDITOR_CLIENT_MACOS_VERSION` and `FOXEDITOR_CLIENT_VERBOSE=1`.
 
 Add the XCFramework to the Xcode target under **Frameworks, Libraries, and Embedded Content** with **Do Not Embed** (it is a static library), then import it:
@@ -566,7 +568,7 @@ import FoxEditorAgent
 
 ### Swift Package Manager
 
-The repository root also contains a `Package.swift` that exposes the `FoxEditorAgent` product as a local binary target. Run `make client` first, then add the local package to the consuming `Package.swift`:
+The repository root also contains a `Package.swift` that exposes the `FoxEditorAgent` product as a Swift Package binary target. Add the package to the consuming `Package.swift`:
 
 ```swift
 dependencies: [
@@ -582,7 +584,7 @@ targets: [
 ]
 ```
 
-The package identity is `foxeditor-agent` and the product is `FoxEditorAgent`. The manifest declares iOS 14.0 and macOS 14.0. Because `dist/` is gitignored, a fresh checkout must build the XCFramework before SwiftPM can resolve the package. Using the package through a remote `.package(url:)` dependency requires publishing a zipped XCFramework as a release asset and switching the manifest to `url`/`checksum`; no such release asset is published yet.
+The package identity is `foxeditor-agent` and the product is `FoxEditorAgent`. The manifest declares iOS 14.0 and macOS 14.0. The XCFramework is checked in under `dist/`, so the package resolves directly from a fresh checkout and can be consumed as a local package or as a Git dependency on this repository. Rebuild it with `make client` and commit the result after changing the Go client; consumers do not need to build it.
 
 The default Swift class prefix is `FoxEditorAgent`; the event handler protocol is `FoxEditorAgentEventHandlerProtocol`. The generated initializer `FoxEditorAgentClient(token)` and the top-level `FoxEditorAgentNewClient(token)` are optional. A minimal loopback connection:
 
@@ -744,6 +746,8 @@ From a checkout:
 
 ```bash
 scripts/install.sh --help
+# Uses dist/foxeditor-agent-<platform> when present; --release forces the latest release
+scripts/install.sh
 scripts/install.sh --from-source --service
 scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
 ```
@@ -766,22 +770,23 @@ curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/script
 
 ### Install method selection
 
-- When a controlling terminal is available, after the language prompt the script asks: `1) Prebuilt binary`, `2) Build from source`, `3) Download latest release`. Pressing Enter defaults to the latest release.
-- `--binary <path|url>` and `--from-source` skip the method prompt. `FOXEDITOR_AGENT_BINARY` and `FOXEDITOR_AGENT_RELEASE_URL` also select an implicit method.
-- Without a terminal and without any method setting, the latest release is used.
+- When a controlling terminal is available, after the language prompt the script asks: `1) Prebuilt binary`, `2) Build from source`, `3) Download latest release`. Pressing Enter defaults to the prebuilt binary when `dist/foxeditor-agent-<platform>` exists in the checkout, otherwise to the latest release.
+- `--binary <path|url>`, `--from-source` and `--release` skip the method prompt. `FOXEDITOR_AGENT_BINARY` and `FOXEDITOR_AGENT_RELEASE_URL` also select an implicit method.
+- Without a terminal, the script automatically uses `dist/foxeditor-agent-<platform>` when it runs from a checkout that has one; otherwise it uses the latest release.
 - For the prebuilt-binary choice, the interactive prompt accepts a local path or an HTTP(S) URL. If `dist/foxeditor-agent-<platform>` or `bin/foxeditor-agent` exists in the current checkout, it is offered as the default.
 - Source builds use the local checkout when `go.mod` is present; otherwise the script clones `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Go 1.23+ and git (for cloning) are required.
 
-Options: `--lang <en|zh>`, `--binary <path|url>`, `--prefix <dir>`, `--service`, `--no-service`, `--from-source`, `--force` (release method), and `-h/--help`.
+Options: `--lang <en|zh>`, `--binary <path|url>`, `--prefix <dir>`, `--service`, `--no-service`, `--from-source`, `--release`, `--force` (release method), and `-h/--help`.
 
 Environment: `FOXEDITOR_LANG` (script language), `FOXEDITOR_AGENT_PREFIX`, `FOXEDITOR_AGENT_BINARY`, `FOXEDITOR_AGENT_REPO`, `FOXEDITOR_AGENT_SOURCE_REF`, `FOXEDITOR_AGENT_RELEASE_URL`, `FOXEDITOR_AGENT_VERSION`, `FOXEDITOR_AGENT_SHA256`.
 
 Install method details:
 
-1. `--binary <path|url>`: install the supplied prebuilt binary (always replaces the current one). An HTTP(S) URL is downloaded; a gzip tar archive is extracted and its root `foxeditor-agent` executable is installed. `FOXEDITOR_AGENT_SHA256` can verify the downloaded file.
-2. `--from-source`: build the local checkout when it contains `go.mod`; otherwise clone `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Requires Go 1.23+ and git for cloning; version comes from `FOXEDITOR_AGENT_VERSION` (default `0.1.0`).
-3. `FOXEDITOR_AGENT_BINARY`: prebuilt binary path or URL, used when no method flag is given.
-4. Release download: `FOXEDITOR_AGENT_RELEASE_URL` when set, otherwise the official `https://github.com/foxterm/foxeditor-agent/releases/latest/download` directory.
+1. Local dist binary: when the script runs from a checkout with `dist/foxeditor-agent-<platform>` (for example after `make dist`), that binary is used automatically for non-interactive runs and is the default method in interactive runs. `--release` forces the latest release instead.
+2. `--binary <path|url>`: install the supplied prebuilt binary (always replaces the current one). An HTTP(S) URL is downloaded; a gzip tar archive is extracted and its root `foxeditor-agent` executable is installed. `FOXEDITOR_AGENT_SHA256` can verify the downloaded file.
+3. `--from-source`: build the local checkout when it contains `go.mod`; otherwise clone `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Requires Go 1.23+ and git for cloning; version comes from `FOXEDITOR_AGENT_VERSION` (default `0.1.0`).
+4. `FOXEDITOR_AGENT_BINARY`: prebuilt binary path or URL, used when no method flag is given.
+5. Release download: `FOXEDITOR_AGENT_RELEASE_URL` when set, otherwise the official `https://github.com/foxterm/foxeditor-agent/releases/latest/download` directory.
 
 A release directory must provide:
 
@@ -839,7 +844,7 @@ GitHub Actions workflows live in `.github/workflows/`:
 - `ci.yml` builds and uploads the four-platform release archives on Ubuntu. Tests are intentionally skipped in CI for speed.
 - `release.yml` runs on tags matching `v*`, builds all release archives with metadata from the tag, and publishes a GitHub Release with the archives, checksums, `VERSION` and `SHA256SUMS`. It publishes without running the test suite.
 
-The Go Mobile client XCFramework is built locally on macOS with `make client`; it is not part of the Linux CI workflow.
+The Go Mobile client XCFramework is built locally on macOS with `make client`; it is not part of the Linux CI workflow. The built framework is committed under `dist/FoxEditorAgent.xcframework` so SwiftPM consumers can use the package directly.
 
 The GitHub Actions workflows currently skip tests; run `make check` and `make test-race` locally before tagging a release. `bash -n scripts/install.sh` is also a quick local check.
 
@@ -911,7 +916,8 @@ foxeditor-agent/
 ├── internal/discovery/client.go    # discovery query client and verified results
 ├── internal/discovery/discovery_test.go
 ├── Makefile
-├── Package.swift                   # Swift Package Manager manifest (local XCFramework binary target)
+├── Package.swift                   # Swift Package Manager manifest (checked-in XCFramework binary target)
+├── dist/FoxEditorAgent.xcframework  # checked-in SwiftPM binary target (rebuilt with make client)
 ├── go.mod
 ├── go.sum
 ├── README.md

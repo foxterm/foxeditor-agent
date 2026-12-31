@@ -35,6 +35,7 @@ FoxEditor Agent 是 FoxEditor 原生代码编辑器的单二进制远程开发�
   - [installer 通道](#installer-通道)
   - [terminal 通道](#terminal-通道)
   - [task 通道](#task-通道)
+- [Go Mobile 客户端 SDK](#go-mobile-客户端-sdk)
 - [错误码对照](#错误码对照)
 - [语言服务器注册表](#语言服务器注册表)
 - [系统服务](#系统服务)
@@ -47,6 +48,7 @@ FoxEditor Agent 是 FoxEditor 原生代码编辑器的单二进制远程开发�
 ## 环境要求
 
 - 从源码构建或使用 `--from-source` 需要 Go **1.23 或更新版本**；Release 与预编译二进制安装不需要 Go。
+- Go Mobile 客户端 SDK 还需要 macOS、完整 Xcode，以及其 `mobilebuild/` 模块所需的 Go **1.26 或更新版本**；守护进程本身仍兼容 Go 1.23。
 - macOS 或 Linux，`amd64` 或 `arm64`。
 - 运行时依赖取决于所用功能：
   - `go` 工具链：安装 `gopls`。
@@ -173,6 +175,8 @@ TLS 身份：
 - 防火墙需要放行 TCP 58921 与 UDP 58920。
 
 编辑器客户端必须校验发现报文的 MAC、固定 TLS 指纹，并只在 `wss://` 内发送访问 Token。`foxeditor-agent discover` 是发现侧的参考客户端。
+
+`agent/` 中的 Go Mobile 客户端通过 `Client.DiscoverServers` 与 `Client.Connect` 实现了该流程。详见 [Go Mobile 客户端 SDK 指南](docs/client.zh-CN.md)。
 
 ## CLI 参考
 
@@ -540,6 +544,57 @@ Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使
 - `run` / `exec` 立即确认启动；最终退出码必须通过事件获取。
 - 同一会话的任务动作按到达顺序处理，因此 `run` 后立刻 `cancel` 的顺序会得到保留。
 
+## Go Mobile 客户端 SDK
+
+公开的 `agent/` 包是守护进程的 Go 客户端，面向 Go Mobile 绑定设计。`make client` 会把它构建为 `dist/FoxEditorAgent.xcframework`，包含 iOS 真机、iOS 模拟器与 macOS 切片。SDK 实现了经认证的发现、证书固定、Token 鉴权、请求/响应关联与有序事件分发，并为六个通道提供类型化方法。
+
+构建客户端需要 macOS、完整 Xcode，以及 `mobilebuild/` 模块所需的 Go 1.26 或更新版本；守护进程与根模块仍使用 Go 1.23 构建。先安装一次匹配的 Go Mobile 工具，然后构建：
+
+```bash
+make client-tools   # install gomobile/gobind matching mobilebuild/go.mod
+make client         # dist/FoxEditorAgent.xcframework
+```
+
+构建脚本会把 `GOBIN` 加入 `PATH`，在 `xcode-select` 指向 CommandLineTools 时选择完整 Xcode，校验 Go Mobile 工具版本，并且只在构建成功后替换输出。常用覆盖变量包括 `FOXEDITOR_CLIENT_TARGETS`、`FOXEDITOR_CLIENT_OUTPUT`、`FOXEDITOR_CLIENT_PREFIX` 与 `FOXEDITOR_CLIENT_VERBOSE=1`。
+
+将 XCFramework 添加到 Xcode target 的 **Frameworks, Libraries, and Embedded Content**，并选择 **Do Not Embed**（它是静态库），然后导入：
+
+```swift
+import FoxEditorAgent
+```
+
+默认 Swift 类前缀为 `FoxEditorAgent`，事件处理器协议为 `FoxEditorAgentEventHandlerProtocol`。生成的构造器 `FoxEditorAgentClient(token)` 与顶层函数 `FoxEditorAgentNewClient(token)` 都是可选的。最小回环连接示例：
+
+```swift
+import Foundation
+import FoxEditorAgent
+
+final class AgentEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
+    func onEvent(_ event: FoxEditorAgentEvent?) {
+        // Callbacks run serially on a background dispatcher.
+    }
+
+    func onClosed(_ reason: String?) {
+        // Unexpected connection loss.
+    }
+}
+
+func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
+    guard let client = FoxEditorAgentNewClient(token) else { return nil }
+    let session = try client.connectLocal(58920, handler: AgentEvents())
+    print(session.host()?.agentVersion ?? "unknown")
+    return session
+}
+```
+
+- 连接其他机器时使用 `try client.discoverServers(0, timeoutMilliseconds: 3000)` 与 `try client.connect(server, handler: events)`。发现需要 Token，且 Token 从不通过 UDP 发送；`connect` 使用 `wss://` 并固定发现的证书指纹。没有指纹的非回环端点会被拒绝。
+- 网络调用会阻塞调用线程，请在主线程之外调用。事件回调在后台 goroutine 上串行执行，UI 更新应切回主队列。回调中可以调用 Session 方法，包括 `close()`。
+- `OnClosed` 只用于意外断连；显式调用 `session.close()` 不会触发它。Session 只能使用一次；`Client` 可以创建多个 Session。
+- 类型化方法会把协议失败桥接为 `NSError`，消息格式为 `"<code>: <message>"`。应用需要直接读取 `Response.errorCode` 时，使用 `session.request(_:)`。
+- iOS 以及 macOS 的局域网使用需要 `NSLocalNetworkUsageDescription`；启用沙盒的 macOS 应用还需开启 `com.apple.security.network.client` 权限。
+
+完整的 Swift API、发现/TLS 流程、错误处理、回调规则与平台说明见 [Go Mobile 客户端 SDK 指南](docs/client.zh-CN.md)。
+
 ## 错误码对照
 
 所有协议失败都以错误对象返回：`error.code` 是稳定、机器可读的错误码，`error.message` 是英文的人类可读信息。具体操作可以在保持错误码不变的前提下附带更详细的英文描述。错误码的唯一来源是 `internal/protocol/errors.go`，默认对照表如下。
@@ -738,6 +793,8 @@ make test           # go test ./...
 make test-race      # 当前平台竞态检测
 make vet
 make check          # fmt-check + vet + test
+make client-tools   # 安装与 mobilebuild/go.mod 匹配的 gomobile/gobind（需要 Go 1.26+）
+make client         # 构建 dist/FoxEditorAgent.xcframework（macOS + 完整 Xcode）
 make install        # 构建并安装到 PREFIX（默认 ~/.foxeditor/bin）
 ```
 
@@ -761,6 +818,8 @@ GitHub Actions 工作流位于 `.github/workflows/`：
 - `ci.yml` 在 Ubuntu 上构建并上传四平台发布归档；为加快构建，CI 中有意跳过测试。
 - `release.yml` 在推送 `v*` Tag 时运行：用 Tag 元数据构建全部发布归档，并创建包含归档、校验文件、`VERSION` 与 `SHA256SUMS` 的 GitHub Release；发布过程不运行测试。
 
+Go Mobile 客户端 XCFramework 通过 `make client` 在 macOS 本地构建，不包含在 Linux CI 工作流中。
+
 GitHub Actions 工作流当前会跳过测试；打 Tag 前请在本地运行 `make check` 与 `make test-race`。`bash -n scripts/install.sh` 也是一个快速本地检查。
 
 推送版本 Tag 即可发布：
@@ -782,6 +841,7 @@ Tag 去掉前导 `v` 后嵌入为二进制版本。一行安装脚本使用最�
 - 任务流式输出、环境变量、直连/Shell 模式与进程组取消。
 - LAN TLS 身份生成/固定、发现报文 MAC/篡改校验、UDP 发现客户端/服务端行为与 TLS LAN 监听集成。
 - WebSocket 鉴权锁定、握手、fs 监听事件、任务/终端流、经 `/bin/cat` 往返的 LSP 帧、功能开关、未知通道与优雅关闭。
+- Go Mobile 客户端集成：回环与发现的 LAN 连接、证书固定、类型化通道方法、有序事件、意外断连、回调重入与请求超时。
 - launchd plist XML（有 `plutil` 时运行 `plutil -lint`）、systemd 单元生成与服务状态辅助函数。
 
 ## 项目结构
@@ -792,6 +852,11 @@ foxeditor-agent/
 ├── .github/workflows/release.yml   # Tag 触发的 Release 构建与发布
 ├── LICENSE
 ├── scripts/install.sh
+├── scripts/build-client.sh         # macOS/iOS Go Mobile XCFramework 构建
+├── agent/                          # Go Mobile 客户端 SDK（Client、Session、EventHandler、类型化通道与测试）
+├── mobilebuild/                    # Go Mobile 绑定模块（go.mod、go.sum、tools.go）
+├── docs/client.md                  # Go Mobile 客户端 SDK 指南
+├── docs/client.zh-CN.md            # 中文客户端指南
 ├── cmd/agent/main.go               # CLI 入口
 ├── cmd/agent/main_test.go
 ├── internal/config/config.go       # 配置持久化、密钥生成、功能开关
@@ -832,7 +897,7 @@ foxeditor-agent/
 └── .gitignore
 ```
 
-在原始十文件结构之外追加的模块（`shellenv`、`server/handlers.go`、`lsp/doctor.go`、`lan`、`discovery`、测试）把连接生命周期与通道请求解析、LAN TLS 和 UDP 发现分离，并让安装器、任务和诊断共享同一套 Shell 发现逻辑。
+在原始十文件结构之外追加的模块（`shellenv`、`server/handlers.go`、`lsp/doctor.go`、`lan`、`discovery`、测试）把连接生命周期与通道请求解析、LAN TLS 和 UDP 发现分离，并让安装器、任务和诊断共享同一套 Shell 发现逻辑。`agent/` 包与 `mobilebuild/` 模块在不改变守护进程 Go 1.23 根模块的前提下增加了 Go Mobile 客户端。
 
 ## 故障排查
 

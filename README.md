@@ -35,6 +35,7 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
   - [installer](#installer-channel)
   - [terminal](#terminal-channel)
   - [task](#task-channel)
+- [Go Mobile client SDK](#go-mobile-client-sdk)
 - [Error code reference](#error-code-reference)
 - [Language server registry](#language-server-registry)
 - [System service](#system-service)
@@ -47,6 +48,7 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
 ## Requirements
 
 - Go **1.23 or newer** to build from source or use `--from-source`; release and prebuilt-binary installs do not require Go.
+- The Go Mobile client SDK additionally requires macOS with a full Xcode installation and Go **1.26 or newer** for its `mobilebuild/` module; the daemon itself remains compatible with Go 1.23.
 - macOS or Linux; `amd64` or `arm64`.
 - Runtime requirements depend on the feature in use:
   - `go` toolchain for installing `gopls`.
@@ -173,6 +175,8 @@ TLS identity:
 - Allow TCP 58921 and UDP 58920 through the LAN firewall.
 
 The editor client must verify the discovery MAC, pin the TLS fingerprint and send the access token only over `wss://`. `foxeditor-agent discover` is the reference discovery client.
+
+The Go Mobile client in `agent/` implements this flow through `Client.DiscoverServers` and `Client.Connect`. See the [Go Mobile client SDK guide](docs/client.md).
 
 ## CLI reference
 
@@ -541,6 +545,57 @@ Details:
 - `run` / `exec` acknowledge the spawn immediately; clients must watch events to learn the final exit code.
 - Per-session task actions are processed in order, so `run` followed by `cancel` preserves the intended ordering.
 
+## Go Mobile client SDK
+
+The public `agent/` package is a Go client for the daemon, designed for binding with Go Mobile. `make client` builds it into `dist/FoxEditorAgent.xcframework` with iOS device, iOS simulator and macOS slices. The SDK implements authenticated discovery, certificate pinning, token authentication, request/response correlation and ordered event dispatch, and exposes typed methods for all six channels.
+
+Building the client requires macOS with a full Xcode installation and Go 1.26 or newer for the `mobilebuild/` module; the daemon and root module still build with Go 1.23. Install the matching Go Mobile tools once and build:
+
+```bash
+make client-tools   # install gomobile/gobind matching mobilebuild/go.mod
+make client         # dist/FoxEditorAgent.xcframework
+```
+
+The build script adds `GOBIN` to `PATH`, selects a full Xcode developer directory even when `xcode-select` points at CommandLineTools, verifies the Go Mobile tool versions, and only replaces the output after a successful build. Useful overrides include `FOXEDITOR_CLIENT_TARGETS`, `FOXEDITOR_CLIENT_OUTPUT`, `FOXEDITOR_CLIENT_PREFIX` and `FOXEDITOR_CLIENT_VERBOSE=1`.
+
+Add the XCFramework to the Xcode target under **Frameworks, Libraries, and Embedded Content** with **Do Not Embed** (it is a static library), then import it:
+
+```swift
+import FoxEditorAgent
+```
+
+The default Swift class prefix is `FoxEditorAgent`; the event handler protocol is `FoxEditorAgentEventHandlerProtocol`. The generated initializer `FoxEditorAgentClient(token)` and the top-level `FoxEditorAgentNewClient(token)` are optional. A minimal loopback connection:
+
+```swift
+import Foundation
+import FoxEditorAgent
+
+final class AgentEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
+    func onEvent(_ event: FoxEditorAgentEvent?) {
+        // Callbacks run serially on a background dispatcher.
+    }
+
+    func onClosed(_ reason: String?) {
+        // Unexpected connection loss.
+    }
+}
+
+func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
+    guard let client = FoxEditorAgentNewClient(token) else { return nil }
+    let session = try client.connectLocal(58920, handler: AgentEvents())
+    print(session.host()?.agentVersion ?? "unknown")
+    return session
+}
+```
+
+- Connect to another machine with `try client.discoverServers(0, timeoutMilliseconds: 3000)` and `try client.connect(server, handler: events)`. The token is required for discovery and is never sent over UDP; `connect` uses `wss://` and pins the discovered fingerprint. A non-loopback endpoint without a fingerprint is rejected.
+- Network calls block the calling thread, so call them off the main thread. Event callbacks run on a background goroutine and are serialized; dispatch UI work to the main queue. Callbacks may call `Session` methods, including `close()`.
+- `OnClosed` is only for unexpected disconnects; an explicit `session.close()` does not call it. A session is single-use; a `Client` can create multiple sessions.
+- Typed methods bridge protocol failures to `NSError` whose message is `"<code>: <message>"`. Use `session.request(_:)` when the app needs `Response.errorCode` directly.
+- Add `NSLocalNetworkUsageDescription` for iOS and LAN use on macOS, and enable the `com.apple.security.network.client` entitlement for a sandboxed macOS app.
+
+The full Swift API, discovery/TLS flow, error handling, callback rules and platform notes are in the [Go Mobile client SDK guide](docs/client.md).
+
 ## Error code reference
 
 Every protocol failure returns an error object with a stable, machine-readable `error.code` and a human-readable **English** `error.message`. An operation may add a more specific English detail while keeping the same code. The single source of truth is `internal/protocol/errors.go`; its default mapping is mirrored below.
@@ -739,6 +794,8 @@ make test           # go test ./...
 make test-race      # race detector, current platform
 make vet
 make check          # fmt-check + vet + test
+make client-tools   # install gomobile/gobind matching mobilebuild/go.mod (Go 1.26+)
+make client         # build dist/FoxEditorAgent.xcframework (macOS + full Xcode)
 make install        # build + install into PREFIX (default ~/.foxeditor/bin)
 ```
 
@@ -762,6 +819,8 @@ GitHub Actions workflows live in `.github/workflows/`:
 - `ci.yml` builds and uploads the four-platform release archives on Ubuntu. Tests are intentionally skipped in CI for speed.
 - `release.yml` runs on tags matching `v*`, builds all release archives with metadata from the tag, and publishes a GitHub Release with the archives, checksums, `VERSION` and `SHA256SUMS`. It publishes without running the test suite.
 
+The Go Mobile client XCFramework is built locally on macOS with `make client`; it is not part of the Linux CI workflow.
+
 The GitHub Actions workflows currently skip tests; run `make check` and `make test-race` locally before tagging a release. `bash -n scripts/install.sh` is also a quick local check.
 
 Publish a release by pushing a version tag:
@@ -783,6 +842,7 @@ The test suite is self-contained and does not require network access. It uses te
 - Task streaming, environment handling, direct/shell modes and process-group cancellation.
 - LAN TLS identity generation/pinning, discovery MAC/tamper checks, UDP discovery client/server behavior and the TLS LAN listener.
 - WebSocket auth lockout, handshake, fs watch events, task/terminal streaming, LSP framing round-trip via `/bin/cat`, feature switches, unknown channels and graceful shutdown.
+- Go Mobile client integration: loopback and discovered LAN connections, certificate pinning, typed channel methods, ordered events, unexpected disconnects, callback reentrancy and request timeouts.
 - launchd plist XML (`plutil -lint` when available), systemd unit generation and service-state helpers.
 
 ## Project layout
@@ -793,6 +853,11 @@ foxeditor-agent/
 ├── .github/workflows/release.yml   # tagged release build and GitHub Release publishing
 ├── LICENSE
 ├── scripts/install.sh
+├── scripts/build-client.sh         # macOS/iOS Go Mobile XCFramework build
+├── agent/                          # Go Mobile client SDK (Client, Session, EventHandler, typed channels, tests)
+├── mobilebuild/                    # Go Mobile bind module (go.mod, go.sum, tools.go)
+├── docs/client.md                  # Go Mobile client SDK guide
+├── docs/client.zh-CN.md            # Chinese client guide
 ├── cmd/agent/main.go               # CLI entry point
 ├── cmd/agent/main_test.go
 ├── internal/config/config.go       # config persistence, token generation, feature switches
@@ -833,7 +898,7 @@ foxeditor-agent/
 └── .gitignore
 ```
 
-The extra modules beyond the original ten-file layout (`shellenv`, `server/handlers.go`, `lsp/doctor.go`, `lan`, `discovery`, tests) keep the connection lifecycle separate from channel-specific request parsing, LAN TLS and UDP discovery, and shared the Shell discovery logic between installers, tasks and diagnostics.
+The extra modules beyond the original ten-file layout (`shellenv`, `server/handlers.go`, `lsp/doctor.go`, `lan`, `discovery`, tests) keep the connection lifecycle separate from channel-specific request parsing, LAN TLS and UDP discovery, and share the shell discovery logic between installers, tasks and diagnostics. The `agent/` package and `mobilebuild/` module add the Go Mobile client without changing the daemon's Go 1.23 root module.
 
 ## Troubleshooting
 

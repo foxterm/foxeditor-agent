@@ -14,10 +14,11 @@ BINARY := foxeditor-agent
 BIN_DIR := bin
 DIST_DIR := dist
 PREFIX ?= $(HOME)/.foxeditor/bin
+CLIENT_OUTPUT ?= $(DIST_DIR)/FoxEditorAgent.xcframework
 
 PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 
-.PHONY: help build cross dist install test test-race vet fmt fmt-check check clean run $(PLATFORMS)
+.PHONY: help build cross dist install test test-race vet fmt fmt-check check clean run client client-tools $(PLATFORMS)
 
 help:
 	@echo "FoxEditor Agent $(VERSION)"
@@ -32,6 +33,8 @@ help:
 	@echo "  fmt          Format Go sources with gofmt"
 	@echo "  fmt-check    Verify formatting without modifying files"
 	@echo "  check        fmt-check + vet + test"
+	@echo "  client       Build the macOS/iOS Go Mobile client XCFramework into $(CLIENT_OUTPUT)"
+	@echo "  client-tools Install gomobile/gobind matching mobilebuild/go.mod"
 	@echo "  install      Build and install into $(PREFIX)"
 	@echo "  run          Run the current-platform binary via go run"
 	@echo "  clean        Remove build output and coverage files"
@@ -94,13 +97,19 @@ vet:
 	$(GO) vet ./...
 
 fmt:
-	gofmt -w cmd internal
+	gofmt -w cmd internal agent mobilebuild
 
 fmt-check:
-	@files=$$(gofmt -l cmd internal); \
+	@files=$$(gofmt -l cmd internal agent mobilebuild); \
 	if [ -n "$$files" ]; then echo "The following files are not formatted:"; echo "$$files"; exit 1; fi
 
 check: fmt-check vet test
+
+client:
+	GO="$(GO)" FOXEDITOR_CLIENT_OUTPUT="$(CLIENT_OUTPUT)" ./scripts/build-client.sh
+
+client-tools:
+	cd mobilebuild && $(GO) install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
 
 install: build
 	mkdir -p "$(PREFIX)"

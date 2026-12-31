@@ -15,6 +15,8 @@ SDK 负责以下协议细节，应用无需重复实现：
 
 Go API 的注释位于 `agent/` 中。本文档说明如何构建框架、生成的 Swift API，以及 macOS 与 iOS 集成时需要注意的细节。
 
+如需把预编译框架加入 Xcode App 或其他 Swift Package，见 [Swift Package 指南](swift-package.zh-CN.md)。
+
 ## 环境要求
 
 - macOS 与**完整安装的 Xcode**。需要 iPhoneOS、iPhoneSimulator 与 macOS SDK。当 `xcode-select` 指向 CommandLineTools 时，构建脚本可以自动改用 `/Applications/Xcode.app/Contents/Developer`。
@@ -100,6 +102,8 @@ XCFramework 的构建仅在本地 macOS 上进行，不包含在 Linux CI 工作
 
 ### Swift Package Manager
 
+完整的集成指南（Xcode 操作、本地与 Git 依赖、支持的目标、版本固定、更新方式和常见问题）见 [Swift Package 指南](swift-package.zh-CN.md)。
+
 仓库根目录包含 `Package.swift`，把框架暴露为 `FoxEditorAgent` 库产品。它的 binary target 指向已提交的 `dist/FoxEditorAgent.xcframework`，因此新克隆的仓库无需先构建框架即可解析该 package。
 
 在使用方的 `Package.swift` 中加入本地包与产品：
@@ -120,7 +124,7 @@ targets: [
 
 请根据使用方仓库位置调整相对路径，也可以把本仓库作为 Git 依赖引用。包标识为 `foxeditor-agent`（仓库目录名），产品名为 `FoxEditorAgent`。之后照常 `import FoxEditorAgent`。
 
-使用方 target 至少需要支持 iOS 14.0 或 macOS 14.0，以匹配 manifest。在 Xcode 中，也可以把同一仓库作为本地 package 添加，并链接 `FoxEditorAgent` 产品。
+使用方 target 至少需要支持 iOS 14.0 或 macOS 14.0，以匹配 manifest。manifest 要求 Swift 6.0 工具链（Xcode 16 或更新版本）。在 Xcode 中，通过 **File > Add Package Dependencies...** 添加 Git URL，或通过 **Add Local...** 添加本地检出目录，然后链接 `FoxEditorAgent` 产品。预编译框架包含 iOS 真机、iOS 模拟器与 macOS 切片；不包含 Mac Catalyst、tvOS、watchOS 与 visionOS。不要同时手动添加 XCFramework。
 
 XCFramework 已提交在 `dist/FoxEditorAgent.xcframework`。新克隆的仓库可直接解析该 package，不需要 Release asset，也不需要本地构建。修改 Go 客户端后，请运行 `make client` 并提交更新后的框架。
 
@@ -495,4 +499,4 @@ go test ./agent -count=1
 go test -race ./agent -count=1
 ```
 
-XCFramework 构建已通过三方面验证：针对生成框架做 Swift 类型检查；让一个 macOS Swift 客户端连接临时 Agent 实际运行；以及构建一个通过本地 `Package.swift` 依赖本包的 SwiftPM 使用方。本文档中的 Swift 名称与方法标签均为默认 `FoxEditor` 前缀下的生成名称。修改前缀或升级 Go Mobile 后，请对照生成的头文件确认。
+XCFramework 构建已通过三方面验证：针对生成框架做 Swift 类型检查；让一个 macOS Swift 客户端连接临时 Agent 实际运行；以及分别通过本地路径与 Git 分支构建依赖本包的 SwiftPM 使用方。本文档中的 Swift 名称与方法标签均为默认 `FoxEditor` 前缀下的生成名称。修改前缀或升级 Go Mobile 后，请对照生成的头文件确认。

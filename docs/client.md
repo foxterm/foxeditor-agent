@@ -20,6 +20,9 @@ The Go API is documented with comments in `agent/`. This guide covers building
 the framework, the generated Swift API, and the integration details that are
 specific to macOS and iOS.
 
+For adding the prebuilt framework to an Xcode app or another Swift Package, see
+the [Swift Package guide](swift-package.md).
+
 ## Requirements
 
 - macOS with a **full Xcode installation**. The iPhoneOS, iPhoneSimulator and
@@ -124,6 +127,10 @@ workflow.
 
 ### Swift Package Manager
 
+For the complete integration guide — Xcode steps, local and Git dependencies,
+supported destinations, version pinning, updates and troubleshooting — see the
+[Swift Package guide](swift-package.md).
+
 The repository root contains a `Package.swift` that exposes the framework as the
 `FoxEditorAgent` library product. Its binary target points at the checked-in
 `dist/FoxEditorAgent.xcframework`, so the package resolves from a fresh
@@ -151,8 +158,12 @@ repository directory name) and the product is `FoxEditorAgent`. Then use
 `import FoxEditorAgent` as usual.
 
 The consumer target must support at least iOS 14.0 or macOS 14.0, matching the
-manifest. In Xcode, add the same package as a local package dependency and link
-the `FoxEditorAgent` product.
+manifest. The manifest requires the Swift 6.0 tools (Xcode 16 or newer). In
+Xcode, add the package with **File > Add Package Dependencies...** for a Git
+URL or **Add Local...** for a checkout, then link the `FoxEditorAgent` product.
+The prebuilt framework covers iOS device, iOS Simulator and macOS; Mac
+Catalyst, tvOS, watchOS and visionOS are not included. Do not add the
+XCFramework manually at the same time.
 
 The XCFramework is checked in under `dist/FoxEditorAgent.xcframework`. A fresh
 clone therefore resolves the package directly; no release asset or local build
@@ -640,7 +651,7 @@ go test -race ./agent -count=1
 
 The XCFramework build was verified by type-checking Swift against the generated
 framework, by running a macOS Swift client against a temporary agent, and by
-building a SwiftPM consumer that depends on this package through its local
-`Package.swift`. The Swift names and method labels used in this guide are the
-generated names for the default `FoxEditor` prefix. Verify the generated header
-after changing the prefix or upgrading Go Mobile.
+building SwiftPM consumers that depend on this package both through its local
+path and through a Git branch. The Swift names and method labels used in this
+guide are the generated names for the default `FoxEditor` prefix. Verify the
+generated header after changing the prefix or upgrading Go Mobile.

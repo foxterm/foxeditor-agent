@@ -565,7 +565,11 @@ make client         # dist/FoxEditorAgent.xcframework
 import FoxEditorAgent
 ```
 
+同一个框架也以 Swift Package 形式提供（见下文）；请只选择一种集成方式，不要同时使用。
+
 ### Swift Package Manager
+
+分步的 Xcode 操作、本地与 Git 依赖、支持的目标、版本固定、更新方式和常见问题见 [Swift Package 指南](docs/swift-package.zh-CN.md)。
 
 仓库根目录还包含 `Package.swift`，把 `FoxEditorAgent` 产品暴露为 Swift Package binary target。在使用方的 `Package.swift` 中加入该包：
 
@@ -583,7 +587,7 @@ targets: [
 ]
 ```
 
-包标识为 `foxeditor-agent`，产品名为 `FoxEditorAgent`。manifest 声明 iOS 14.0 与 macOS 14.0。XCFramework 已提交在 `dist/` 下，因此新克隆的仓库可直接解析该 package，并可作为本地包或指向本仓库的 Git 依赖使用。修改 Go 客户端后请用 `make client` 重新构建并提交结果；使用方无需自行构建。
+包标识为 `foxeditor-agent`，产品名为 `FoxEditorAgent`。manifest 声明 iOS 14.0 与 macOS 14.0，并要求 Swift 6.0 工具链（Xcode 16 或更新版本）。XCFramework 已提交在 `dist/` 下，因此新克隆的仓库可直接解析该 package，并可作为本地包或指向本仓库的 Git 依赖使用。预编译框架包含 iOS 真机、iOS 模拟器与 macOS 切片；不包含 Mac Catalyst、tvOS、watchOS 与 visionOS。使用方不需要 Go 或 gomobile。修改 Go 客户端后请用 `make client` 重新构建并提交结果。
 
 默认 Swift 类前缀为 `FoxEditorAgent`，事件处理器协议为 `FoxEditorAgentEventHandlerProtocol`。生成的构造器 `FoxEditorAgentClient(token)` 与顶层函数 `FoxEditorAgentNewClient(token)` 都是可选的。最小回环连接示例：
 
@@ -615,7 +619,7 @@ func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
 - 类型化方法会把协议失败桥接为 `NSError`，消息格式为 `"<code>: <message>"`。应用需要直接读取 `Response.errorCode` 时，使用 `session.request(_:)`。
 - iOS 以及 macOS 的局域网使用需要 `NSLocalNetworkUsageDescription`；启用沙盒的 macOS 应用还需开启 `com.apple.security.network.client` 权限。
 
-完整的 Swift API、发现/TLS 流程、错误处理、回调规则与平台说明见 [Go Mobile 客户端 SDK 指南](docs/client.zh-CN.md)。
+完整的 Swift API、发现/TLS 流程、错误处理、回调规则与平台说明见 [Go Mobile 客户端 SDK 指南](docs/client.zh-CN.md)。Package 接入见 [Swift Package 指南](docs/swift-package.zh-CN.md)。
 
 ## 错误码对照
 
@@ -882,6 +886,8 @@ foxeditor-agent/
 ├── mobilebuild/                    # Go Mobile 绑定模块（go.mod、go.sum、tools.go）
 ├── docs/client.md                  # Go Mobile 客户端 SDK 指南
 ├── docs/client.zh-CN.md            # 中文客户端指南
+├── docs/swift-package.md           # Swift Package 集成指南
+├── docs/swift-package.zh-CN.md     # 中文 Swift Package 指南
 ├── cmd/agent/main.go               # CLI 入口
 ├── cmd/agent/main_test.go
 ├── internal/config/config.go       # 配置持久化、密钥生成、功能开关

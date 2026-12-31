@@ -5,7 +5,7 @@ import PackageDescription
 // dist/FoxEditorAgent.xcframework to Swift Package Manager. The framework is
 // checked in, so the package can be used directly from a checkout (as a local
 // package or a Git dependency). Run `make client` to rebuild it after changing
-// the Go client.
+// the Go client. Usage and integration instructions: docs/swift-package.md.
 //
 // Keep the iOS and macOS platform versions in sync with
 // FOXEDITOR_CLIENT_IOS_VERSION and FOXEDITOR_CLIENT_MACOS_VERSION in

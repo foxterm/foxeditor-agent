@@ -566,7 +566,11 @@ Add the XCFramework to the Xcode target under **Frameworks, Libraries, and Embed
 import FoxEditorAgent
 ```
 
+The same framework is also available as a Swift Package below; use one integration method, not both.
+
 ### Swift Package Manager
+
+For step-by-step Xcode instructions, local and Git dependencies, supported destinations, version pinning, updates and troubleshooting, see the [Swift Package guide](docs/swift-package.md).
 
 The repository root also contains a `Package.swift` that exposes the `FoxEditorAgent` product as a Swift Package binary target. Add the package to the consuming `Package.swift`:
 
@@ -584,7 +588,7 @@ targets: [
 ]
 ```
 
-The package identity is `foxeditor-agent` and the product is `FoxEditorAgent`. The manifest declares iOS 14.0 and macOS 14.0. The XCFramework is checked in under `dist/`, so the package resolves directly from a fresh checkout and can be consumed as a local package or as a Git dependency on this repository. Rebuild it with `make client` and commit the result after changing the Go client; consumers do not need to build it.
+The package identity is `foxeditor-agent` and the product is `FoxEditorAgent`. The manifest declares iOS 14.0 and macOS 14.0 and requires the Swift 6.0 tools (Xcode 16 or newer). The XCFramework is checked in under `dist/`, so the package resolves directly from a fresh checkout and can be consumed as a local package or as a Git dependency on this repository. The prebuilt framework covers iOS device, iOS Simulator and macOS; Mac Catalyst, tvOS, watchOS and visionOS are not included. Consumers do not need Go or gomobile. Rebuild it with `make client` and commit the result after changing the Go client.
 
 The default Swift class prefix is `FoxEditorAgent`; the event handler protocol is `FoxEditorAgentEventHandlerProtocol`. The generated initializer `FoxEditorAgentClient(token)` and the top-level `FoxEditorAgentNewClient(token)` are optional. A minimal loopback connection:
 
@@ -616,7 +620,7 @@ func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
 - Typed methods bridge protocol failures to `NSError` whose message is `"<code>: <message>"`. Use `session.request(_:)` when the app needs `Response.errorCode` directly.
 - Add `NSLocalNetworkUsageDescription` for iOS and LAN use on macOS, and enable the `com.apple.security.network.client` entitlement for a sandboxed macOS app.
 
-The full Swift API, discovery/TLS flow, error handling, callback rules and platform notes are in the [Go Mobile client SDK guide](docs/client.md).
+The full Swift API, discovery/TLS flow, error handling, callback rules and platform notes are in the [Go Mobile client SDK guide](docs/client.md). Package setup is covered in the [Swift Package guide](docs/swift-package.md).
 
 ## Error code reference
 
@@ -883,6 +887,8 @@ foxeditor-agent/
 ├── mobilebuild/                    # Go Mobile bind module (go.mod, go.sum, tools.go)
 ├── docs/client.md                  # Go Mobile client SDK guide
 ├── docs/client.zh-CN.md            # Chinese client guide
+├── docs/swift-package.md           # Swift Package integration guide
+├── docs/swift-package.zh-CN.md     # Chinese Swift Package guide
 ├── cmd/agent/main.go               # CLI entry point
 ├── cmd/agent/main_test.go
 ├── internal/config/config.go       # config persistence, token generation, feature switches

@@ -676,8 +676,10 @@ dist/foxeditor-agent-linux-arm64
 
 GitHub Actions workflows live in `.github/workflows/`:
 
-- `ci.yml` runs `make check` on Ubuntu and macOS, runs the race detector on Linux, and builds/uploads the four-platform release archives.
-- `release.yml` runs on tags matching `v*`, runs the tests, builds all release archives with metadata from the tag, verifies `SHA256SUMS`, and publishes a GitHub Release with the archives, checksums, `VERSION` and `SHA256SUMS`.
+- `ci.yml` builds and uploads the four-platform release archives on Ubuntu. Tests are intentionally skipped in CI for speed.
+- `release.yml` runs on tags matching `v*`, builds all release archives with metadata from the tag, and publishes a GitHub Release with the archives, checksums, `VERSION` and `SHA256SUMS`. It publishes without running the test suite.
+
+The GitHub Actions workflows currently skip tests; run `make check` and `make test-race` locally before tagging a release. `bash -n scripts/install.sh` is also a quick local check.
 
 Publish a release by pushing a version tag:
 
@@ -703,7 +705,7 @@ The test suite is self-contained and does not require network access. It uses te
 
 ```text
 foxeditor-agent/
-├── .github/workflows/ci.yml        # tests, race detector, cross-build verification
+├── .github/workflows/ci.yml        # cross-build and artifact upload
 ├── .github/workflows/release.yml   # tagged release build and GitHub Release publishing
 ├── LICENSE
 ├── scripts/install.sh

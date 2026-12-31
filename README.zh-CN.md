@@ -675,8 +675,10 @@ dist/foxeditor-agent-linux-arm64
 
 GitHub Actions 工作流位于 `.github/workflows/`：
 
-- `ci.yml` 在 Ubuntu 与 macOS 上运行 `make check`，在 Linux 上运行竞态检测，并构建/上传四平台发布归档。
-- `release.yml` 在推送 `v*` Tag 时运行：执行测试，用 Tag 元数据构建全部发布归档，验证 `SHA256SUMS`，并创建包含归档、校验文件、`VERSION` 与 `SHA256SUMS` 的 GitHub Release。
+- `ci.yml` 在 Ubuntu 上构建并上传四平台发布归档；为加快构建，CI 中有意跳过测试。
+- `release.yml` 在推送 `v*` Tag 时运行：用 Tag 元数据构建全部发布归档，并创建包含归档、校验文件、`VERSION` 与 `SHA256SUMS` 的 GitHub Release；发布过程不运行测试。
+
+GitHub Actions 工作流当前会跳过测试；打 Tag 前请在本地运行 `make check` 与 `make test-race`。`bash -n scripts/install.sh` 也是一个快速本地检查。
 
 推送版本 Tag 即可发布：
 
@@ -702,7 +704,7 @@ Tag 去掉前导 `v` 后嵌入为二进制版本。一行安装脚本使用最�
 
 ```text
 foxeditor-agent/
-├── .github/workflows/ci.yml        # 测试、竞态检测与交叉编译验证
+├── .github/workflows/ci.yml        # 交叉编译与构建产物上传
 ├── .github/workflows/release.yml   # Tag 触发的 Release 构建与发布
 ├── LICENSE
 ├── scripts/install.sh

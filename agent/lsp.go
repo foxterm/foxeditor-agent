@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
 )
@@ -68,30 +69,6 @@ func (r *LSPListResult) At(index int) *LSPSessionInfo {
 	return &info
 }
 
-type lspStartWire struct {
-	SessionID     string   `json:"sessionId"`
-	Language      string   `json:"language"`
-	WorkspaceRoot string   `json:"workspaceRoot"`
-	Command       string   `json:"command"`
-	Args          []string `json:"args"`
-	Source        string   `json:"source"`
-	PID           int      `json:"pid"`
-}
-
-type lspSessionWire struct {
-	SessionID     string `json:"sessionId"`
-	Language      string `json:"language"`
-	WorkspaceRoot string `json:"workspaceRoot"`
-	Command       string `json:"command"`
-	PID           int    `json:"pid"`
-	Source        string `json:"source"`
-	StartedAt     string `json:"startedAt"`
-}
-
-type lspListWire struct {
-	Sessions []lspSessionWire `json:"sessions"`
-}
-
 // StartLSP starts an LSP stdio process for a language and workspace.
 //
 // An empty sessionID lets the agent generate one, which is returned in the
@@ -102,14 +79,14 @@ func (s *Session) StartLSP(workspaceRoot, language, sessionID string) (*LSPStart
 	if strings.TrimSpace(language) == "" {
 		return nil, fmt.Errorf("language must not be empty")
 	}
-	var wire lspStartWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.LSPStartResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelLSP,
 		Action:        "start",
 		SessionID:     sessionID,
 		Language:      language,
 		WorkspaceRoot: workspaceRoot,
-		payload:       struct{}{},
+		payload:       &protocol.LSPRequest{Language: language, WorkspaceRoot: workspaceRoot},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -137,7 +114,7 @@ func (s *Session) SendLSPMessage(sessionID, messageJSON string) error {
 	if !json.Valid([]byte(messageJSON)) {
 		return fmt.Errorf("LSP message must be valid JSON")
 	}
-	return s.doRequestTyped(&RequestOptions{
+	return s.doRequestTyped(&requestOptions{
 		Channel:   protocol.ChannelLSP,
 		Action:    "message",
 		SessionID: sessionID,
@@ -150,21 +127,21 @@ func (s *Session) StopLSP(sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
 	}
-	return s.doRequestTyped(&RequestOptions{
+	return s.doRequestTyped(&requestOptions{
 		Channel:   protocol.ChannelLSP,
 		Action:    "stop",
 		SessionID: sessionID,
-		payload:   struct{}{},
+		payload:   &protocol.LSPRequest{},
 	}, nil)
 }
 
 // ListLSP returns the running LSP sessions for this connection.
 func (s *Session) ListLSP() (*LSPListResult, error) {
-	var wire lspListWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.LSPListResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel: protocol.ChannelLSP,
 		Action:  "list",
-		payload: struct{}{},
+		payload: &protocol.LSPRequest{},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -177,7 +154,7 @@ func (s *Session) ListLSP() (*LSPListResult, error) {
 			Command:       session.Command,
 			PID:           session.PID,
 			Source:        session.Source,
-			StartedAt:     session.StartedAt,
+			StartedAt:     session.StartedAt.UTC().Format(time.RFC3339Nano),
 		}
 	}
 	return result, nil

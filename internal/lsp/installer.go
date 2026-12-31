@@ -1660,7 +1660,7 @@ func (in *Installer) requireTool(ctx context.Context, name string) (string, erro
 		hint := ""
 		switch name {
 		case "go":
-			hint = "install Go 1.23 or newer first"
+			hint = "install Go 1.26 or newer first"
 		case "npm", "node":
 			hint = "install Node.js (includes npm) first"
 		case "brew":

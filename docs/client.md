@@ -9,9 +9,9 @@ The repository includes a Go client SDK at
 
 The SDK handles the protocol details so the app does not have to:
 
-- token-authenticated UDP LAN discovery and discovery result verification;
-- TLS certificate pinning for self-signed LAN certificates;
-- Bearer token WebSocket authentication;
+- mDNS/DNS-SD LAN discovery with SRV/TXT resolution;
+- QUIC/TLS 1.3 connections, mutual token challenge-response and optional certificate pinning;
+- one QUIC connection per client with per-session and RPC streams;
 - request/response correlation and configurable request timeouts;
 - ordered delivery of server-initiated events on a background dispatcher;
 - typed methods for `system`, `fs`, `lsp`, `installer`, `terminal` and `task`.
@@ -29,8 +29,7 @@ the [Swift Package guide](swift-package.md).
   macOS SDKs are required. The build script can select
   `/Applications/Xcode.app/Contents/Developer` automatically when
   `xcode-select` points at CommandLineTools.
-- Go **1.26 or newer** for `mobilebuild/`. The repository root and the daemon
-  itself remain compatible with Go 1.23.
+- Go **1.26 or newer** for `mobilebuild/` and the repository root module.
 - `gomobile` and `gobind` built from the `golang.org/x/mobile` version pinned in
   `mobilebuild/go.mod`. The build script rejects mismatched tool versions.
 - Deployment targets: **iOS 14.0+** and **macOS 14.0+** by default. The build
@@ -217,9 +216,9 @@ Important Swift-specific details from the generated interface:
   Swift: `session.isClosed()`.
 - `Event.ChangeAt` is imported as `event.change(at:)`; `Event.ChangeCount` is
   `event.changeCount()`.
-- The diagnostics method is `try session.doctor()` and returns a
-  `FoxEditorAgentDoctorReport`; its `payloadJSON` property contains the raw
-  report.
+- The diagnostics method is `try session.doctor()` and returns a typed
+  `FoxEditorAgentDoctorReport` (`generatedAt`, platform fields, shell details,
+  and `toolCount()`/`toolAt(_:)` and `lspCount()`/`lspAt(_:)` collections).
 - Go slices and maps are not exposed. Collection results expose `count()` and
   `at(_:)`; list arguments are built with `FoxEditorAgentStringList`.
 
@@ -312,15 +311,14 @@ For a complete remote-development workflow, including opening remote folders
 and reading, writing and watching files, see the
 [Remote development section](swift-package.md#remote-development).
 
-The local loopback listener uses plain `ws://` and is the normal connection path
-on the same machine:
+The local loopback listener uses QUIC/TLS on the fixed port
+`127.0.0.1:58920`; there is no plaintext `ws://` exception:
 
 ```swift
 let session = try client.connectLocal(58920, handler: events)
 ```
 
-For another machine, discover agents with the access token and connect through
-the verified result:
+For another machine, discover agents with mDNS and connect through QUIC:
 
 ```swift
 let servers = try client.discoverServers(0, timeoutMilliseconds: 3000)
@@ -328,16 +326,15 @@ for index in 0..<servers.count() {
     guard let server = servers.at(index) else { continue }
     print("\(server.hostname) \(server.address):\(server.port)")
 
-    // Uses wss:// and pins server.fingerprint automatically.
+    // QUIC/TLS + mutual token handshake; pins the certificate when present.
     let session = try client.connect(server, handler: events)
     // ...
 }
 ```
 
-`Client.Connect` starts a TLS connection whenever `Server.fingerprint` is
-non-empty and pins the certificate to that SHA-256 value. Connecting to a
-non-loopback address without a fingerprint is rejected before any network I/O.
-A manual endpoint is also available:
+When `Server.fingerprint` is non-empty, `Client.Connect` pins the SHA-256
+certificate during the QUIC TLS handshake. Without a fingerprint the mutual
+token handshake still authenticates the peer. A manual endpoint is available:
 
 ```swift
 let session = try client.connectEndpoint(
@@ -348,14 +345,16 @@ let session = try client.connectEndpoint(
 )
 ```
 
-Discovery requires the access token. Query and response packets are
-HMAC-authenticated with token-derived keys, and the token itself is never sent
-over UDP. The TLS fingerprint is verified again during the WebSocket handshake,
-so the Bearer token is only sent after the pinned certificate matches.
+`DiscoverServers` uses mDNS (UDP 5353 by default), does not require the token,
+and never puts the token in mDNS packets. After the connection is established
+the client runs `AuthHello/AuthChallenge/AuthFinish` on the control stream; the
+token appears only as derived HMAC proofs. A port of zero or less uses 5353 and
+the default timeout is three seconds.
 
-If the agent's TLS identity is rotated, old fingerprints stop working. Discover
-again before reconnecting. `DiscoverServers` accepts a port and timeout; zero or
-negative values use UDP port 58920 and a three-second timeout.
+If the agent's TLS identity is rotated, old fingerprints stop working; discover
+again to get the new `fp`. If mDNS is unavailable, call `connectEndpoint`
+manually. Apps that browse with native Bonjour can pass the resolved host/port
+to `connectEndpoint`.
 
 ## Session API
 
@@ -374,7 +373,7 @@ session.server()                    // FoxEditorAgentServer? (endpoint copy)
 let info = try session.info()       // FoxEditorAgentHostInfo
 let features = try session.features()
 let ping = try session.ping()
-let report = try session.doctor()   // report.payloadJSON is the raw report
+let report = try session.doctor()   // typed DoctorReport
 ```
 
 `Host()` is populated from the initial ready event. `Info()` refreshes it.
@@ -382,6 +381,18 @@ let report = try session.doctor()   // report.payloadJSON is the raw report
 timeout. The setting applies to every request on the session. Installer
 operations can take several minutes, so avoid a short global request timeout
 when installing or uninstalling language servers.
+
+A Session survives a transient transport loss. The client reconnects
+automatically, reattaches known terminal, LSP, task, watch and installer
+sessions, and replays events after the last sequence number received for each
+session. `IsClosed` remains false during this recovery window, so methods called
+while reconnecting either fail with a transport error or wait for a terminal
+input retry. `OnClosed` is delivered only for an intentional server close (for
+example token rotation or agent shutdown), an explicit `Close`, or when a
+session could not be reattached. Detached sessions stay alive on the agent for
+`session_resume_seconds` (configured on the agent, default 300). Local forward
+listeners are closed when the transport drops and must be reopened after
+reconnect.
 
 ### Filesystem
 
@@ -453,9 +464,8 @@ let terminals = try session.listTerminals()
 try session.closeTerminal("term-1")
 ```
 
-Terminal output arrives as `terminal`/`output` events with `event.data` already
-Base64-decoded to `Data?`; the exit code is delivered in a subsequent
-`terminal`/`exit` event. Output can arrive before `createTerminal` returns, so a
+Terminal output arrives as `terminal`/`output` events with raw bytes in
+`event.data`; the exit code is delivered in a subsequent `terminal`/`exit` event. Output can arrive before `createTerminal` returns, so a
 preselected `sessionID` is useful for early event correlation.
 
 Leave `TerminalOptions.args` nil to use the agent's default login-shell
@@ -485,25 +495,26 @@ let tasks = try session.listTasks()
 - `cancelTask` signals the entire process group, then reports the exit through
   the event stream.
 
-### Raw requests
+### Port forwarding
+
+`ForwardTCP` asks the agent to open a tunnel and starts a local TCP listener.
+The target must pass the agent's forward allowlist (loopback by default).
 
 ```swift
-let options = FoxEditorAgentRequestOptions()
-options.channel = "system"
-options.action = "info"
-options.payloadJSON = "{}" // Defaults to "{}" when empty.
-
-let response = try session.request(options)
-if !response.ok {
-    print(response.errorCode, response.errorMessage)
-}
+let forward = try session.forwardTCP(
+    "127.0.0.1",
+    remotePort: 8080,
+    localHost: "127.0.0.1",
+    localPort: 0
+)
+defer { try? forward.close() }
+print(forward.localAddress() ?? "")
 ```
 
-`Request` returns the raw protocol response. Its Swift method throws only for
-transport and connection failures. Protocol failures are represented by
-`response.ok == false` plus `errorCode`, `errorMessage` and `payloadJSON`; this
-is the supported way to get a stable, structured error code without parsing an
-`NSError`.
+Every local TCP connection opens a new QUIC stream to the agent and is bridged
+to the target. Calls block; run them off the main thread. `Forward` is only
+valid while the session is open. Closing the session closes all local forward
+listeners.
 
 ## Events
 
@@ -521,8 +532,9 @@ fields:
 | --- | --- |
 | `channel`, `action` | Channel and action of the event. |
 | `sessionID` | Correlates LSP, terminal, task, watch and install events. |
+| `seq` | Per-session event sequence number, increasing across reconnects. |
 | `language`, `workspaceRoot` | Optional context from the agent. |
-| `payloadJSON` | The exact event payload. |
+| `payloadJSON` | The raw JSON-RPC payload of `lsp`/`message` events; empty for typed msgp events. |
 | `ok`, `errorCode`, `errorMessage` | Protocol status for known agent events. |
 | `data` | Decoded `Data?` for terminal and task output. |
 | `text` | Decoded text for events such as `lsp/stderr`. |
@@ -541,9 +553,13 @@ Some important details:
   processed because the event queue is separate from the response reader.
 - The event queue is ordered and unbounded. Keep callbacks short so a fast
   producer cannot build an unbounded backlog.
-- `OnClosed` is called after an unexpected connection loss and after queued
-  events have been delivered. It is not called for an explicit `close()`.
-  An explicit close discards events that have not yet been delivered.
+- Transient connection loss triggers automatic reconnect and event replay;
+  `OnClosed` is not called for it. Already-delivered events are deduplicated by
+  `seq`.
+- `OnClosed` is called for an intentional server close (token rotation, server
+  shutdown), an unrecoverable connection, or an explicit `close()`, after queued
+  events have been delivered. An explicit close discards events that have not
+  yet been delivered.
 - `OnClosed` is called at most once. After it, the session releases the handler.
 - Raw LSP message events (`channel == "lsp"`, `action == "message"`) expose
   only the envelope and `payloadJSON`; their typed fields are not populated.
@@ -563,8 +579,13 @@ lock or another synchronization mechanism as shown in the quick-start sample.
 - `FoxEditorAgentHostInfo`: host and agent metadata, including `agentVersion`,
   `protocolVersion`, `hostname`, `os`, `arch`, `pid`, `startedAt`,
   `uptimeSeconds` and `features`.
+- `FoxEditorAgentDoctorReport`: `generatedAt`, `protocolVersion`,
+  `agentVersion`, `os`, `arch`, `hostname`, shell fields (`shell`, `shellName`,
+  `loginPath`, `shellError`), `toolCount()`/`toolAt(_:)` and
+  `lspCount()`/`lspAt(_:)`. `FoxEditorAgentDoctorToolInfo` exposes `name`,
+  `available`, `path`, `version` and `error`.
 - `FoxEditorAgentFeatureSet`: boolean flags for `system`, `fs`, `lsp`,
-  `installer`, `terminal` and `task`.
+  `installer`, `terminal`, `task` and `forward`.
 - `FoxEditorAgentFSListResult`: `count()`, `at(_:)`, `workspaceRoot`, `path`.
   `FSEntry` has `name`, `path`, `relativePath`, `isDir`, `isSymlink`, `size`,
   `modTime` and `mode`.
@@ -576,8 +597,6 @@ lock or another synchronization mechanism as shown in the quick-start sample.
 - `FoxEditorAgentServerList`: `count()`, `at(_:)`.
 - `FoxEditorAgentInstallerList`, `FoxEditorAgentLSPListResult`,
   `FoxEditorAgentTaskList`, `FoxEditorAgentTerminalList`: `count()`, `at(_:)`.
-- `FoxEditorAgentResponse`: `requestID`, `channel`, `action`, `sessionID`, `ok`,
-  `errorCode`, `errorMessage`, `payloadJSON`.
 
 There are no exported Go slices, maps, `uint64` values or non-pointer nested
 structs in the public API because gobind cannot bind them. This is why list
@@ -600,15 +619,14 @@ do {
 ```
 
 Transport failures (connection refused, timeout, TLS fingerprint mismatch)
-also throw `NSError`, but their messages are not protocol error codes. Use
-`session.request(_:)` when the app needs an exact `errorCode` without depending
-on message formatting.
+also throw `NSError`, but their messages are not protocol error codes. For
+protocol failures the stable code is the prefix before the first colon in the
+`NSError` description. Parse up to the first `": "` when the app needs the exact
+code rather than a human-readable message.
 
 The Go `ProtocolError` type is exported by gobind as
 `FoxEditorAgentProtocolError`, but Go errors are bridged to Swift as `NSError`;
-do not rely on casting a caught error to that class. The stable code is in the
-message prefix for typed methods and directly in `Response.errorCode` for raw
-requests.
+do not rely on casting a caught error to that class.
 
 ## Platform notes
 
@@ -616,29 +634,34 @@ requests.
 
 - Add `NSLocalNetworkUsageDescription` to `Info.plist` when the app performs LAN
   discovery or connects to an agent on the LAN. Without it, iOS can deny local
-  network access. Loopback connections on the simulator do not need the
-  permission in the same way, but the description is harmless to include.
-- iOS can suspend the app and close a background connection. Reconnect when the
-  app returns to the foreground; the SDK does not implement automatic
-  reconnection.
+  network access.
+- `DiscoverServers` uses raw multicast sockets in Go. On iOS this needs the
+  `com.apple.developer.networking.multicast` entitlement; alternatively browse
+  with native Bonjour and pass the resolved host/port to `connectEndpoint`.
+- iOS can suspend the app and close a background connection. The SDK reconnects
+  automatically while the app is running and replays buffered events; if the app
+  is suspended past the agent's `session_resume_seconds`, detached sessions are
+  gone and `OnClosed` is delivered after resume. Recreate session-scoped
+  resources in that case.
 - The XCFramework is static; do not embed it.
 - App Transport Security applies to the URL Loading System. The SDK uses Go's
   network stack with certificate pinning, so ATS exceptions are not required.
 
 ### macOS
 
-- If the app uses the App Sandbox, enable the outgoing network entitlement
-  (`com.apple.security.network.client`) for WebSocket and discovery traffic.
+- If the app uses the App Sandbox, enable the appropriate network entitlements
+  (`com.apple.security.network.client`, plus `com.apple.security.network.server`
+  when needed) for QUIC and discovery traffic.
 - Recent macOS releases apply local-network privacy to LAN traffic. Add
   `NSLocalNetworkUsageDescription` when the app uses LAN discovery or
   non-loopback connections.
-- Loopback `ws://127.0.0.1` connections do not use TLS and do not need the
-  LAN permission.
+- Loopback `127.0.0.1` connections also use QUIC/TLS and token authentication;
+  they generally do not need the LAN permission.
 
 The access token grants command execution through `terminal` and `task`. Store
 it in the Keychain (or the app's equivalent secure storage) and treat it like a
-credential. The SDK never sends the token over UDP; it sends the Bearer token
-only after the configured TLS pin has matched.
+credential. The SDK never writes the token to mDNS and never sends it in
+plaintext; only HMAC challenge proofs derived from the token are transmitted.
 
 ## Testing and verification
 

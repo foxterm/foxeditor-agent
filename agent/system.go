@@ -1,49 +1,26 @@
 package agent
 
 import (
-	"encoding/json"
-	"fmt"
+	"time"
 
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
 )
 
-// wireHostInfo is the JSON shape shared by system/ready, system/auth and
-// system/info payloads.
-type wireHostInfo struct {
-	OK              bool            `json:"ok"`
-	Authenticated   bool            `json:"authenticated"`
-	AgentVersion    string          `json:"agentVersion"`
-	ProtocolVersion string          `json:"protocolVersion"`
-	Hostname        string          `json:"hostname"`
-	OS              string          `json:"os"`
-	Arch            string          `json:"arch"`
-	PID             int             `json:"pid"`
-	StartedAt       string          `json:"startedAt"`
-	UptimeSeconds   int64           `json:"uptimeSeconds"`
-	Features        map[string]bool `json:"features"`
-}
-
-func hostInfoFromWire(wire wireHostInfo) *HostInfo {
+// hostInfoFromProtocol converts typed host metadata into the public HostInfo
+// shape, formatting the msgp time values as RFC 3339 strings.
+func hostInfoFromProtocol(info protocol.HostInfo) *HostInfo {
 	return &HostInfo{
-		Authenticated:   wire.Authenticated,
-		AgentVersion:    wire.AgentVersion,
-		ProtocolVersion: wire.ProtocolVersion,
-		Hostname:        wire.Hostname,
-		OS:              wire.OS,
-		Arch:            wire.Arch,
-		PID:             wire.PID,
-		StartedAt:       wire.StartedAt,
-		UptimeSeconds:   int(wire.UptimeSeconds),
-		Features:        featureSetFromMap(wire.Features),
+		Authenticated:   info.Authenticated,
+		AgentVersion:    info.AgentVersion,
+		ProtocolVersion: info.ProtocolVersion,
+		Hostname:        info.Hostname,
+		OS:              info.OS,
+		Arch:            info.Arch,
+		PID:             info.PID,
+		StartedAt:       info.StartedAt.UTC().Format(time.RFC3339Nano),
+		UptimeSeconds:   int(info.UptimeSeconds),
+		Features:        featureSetFromMap(info.Features),
 	}
-}
-
-func parseHostInfo(payload []byte) (*HostInfo, error) {
-	var wire wireHostInfo
-	if err := json.Unmarshal(payload, &wire); err != nil {
-		return nil, fmt.Errorf("failed to decode host metadata: %w", err)
-	}
-	return hostInfoFromWire(wire), nil
 }
 
 func featureSetFromMap(features map[string]bool) *FeatureSet {
@@ -54,6 +31,7 @@ func featureSetFromMap(features map[string]bool) *FeatureSet {
 		Installer: features[protocol.ChannelInstaller],
 		Terminal:  features[protocol.ChannelTerminal],
 		Task:      features[protocol.ChannelTask],
+		Forward:   features[protocol.ChannelForward],
 	}
 }
 
@@ -73,28 +51,26 @@ func cloneHostInfo(info *HostInfo) *HostInfo {
 //
 // The returned value is also cached for subsequent Host calls.
 func (s *Session) Info() (*HostInfo, error) {
-	var wire wireHostInfo
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.HostInfo
+	if err := s.doRequestTyped(&requestOptions{
 		Channel: protocol.ChannelSystem,
 		Action:  "info",
-		payload: struct{}{},
+		payload: &protocol.SystemRequest{},
 	}, &wire); err != nil {
 		return nil, err
 	}
-	info := hostInfoFromWire(wire)
+	info := hostInfoFromProtocol(wire)
 	s.setHostInfo(info)
 	return cloneHostInfo(info), nil
 }
 
 // Features requests the current feature switch map from the agent.
 func (s *Session) Features() (*FeatureSet, error) {
-	var wire struct {
-		Features map[string]bool `json:"features"`
-	}
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.FeaturesResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel: protocol.ChannelSystem,
 		Action:  "features",
-		payload: struct{}{},
+		payload: &protocol.SystemRequest{},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -103,40 +79,125 @@ func (s *Session) Features() (*FeatureSet, error) {
 
 // Ping sends a system/ping request and returns the agent's current UTC time.
 func (s *Session) Ping() (*PingResult, error) {
-	var wire struct {
-		Time string `json:"time"`
-	}
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.PingResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel: protocol.ChannelSystem,
 		Action:  "ping",
-		payload: struct{}{},
+		payload: &protocol.SystemRequest{},
 	}, &wire); err != nil {
 		return nil, err
 	}
-	return &PingResult{Time: wire.Time}, nil
+	return &PingResult{Time: wire.Time.UTC().Format(time.RFC3339Nano)}, nil
 }
 
-// DoctorReport contains the raw environment diagnostics returned by Doctor.
+// DoctorReport contains the environment diagnostics returned by Doctor.
 type DoctorReport struct {
-	// PayloadJSON is the complete report exactly as returned by the agent.
-	PayloadJSON string
+	// GeneratedAt is the report time in RFC 3339 format.
+	GeneratedAt string
+	// ProtocolVersion is the agent protocol version.
+	ProtocolVersion string
+	// AgentVersion is the agent build version.
+	AgentVersion string
+	// OS and Arch describe the agent platform.
+	OS   string
+	Arch string
+	// Hostname is the agent host name.
+	Hostname string
+	// Shell, ShellName and LoginPath describe the login shell environment.
+	Shell     string
+	ShellName string
+	LoginPath string
+	// ShellError is set when detecting the login shell environment failed.
+	ShellError string
+
+	tools []DoctorToolInfo
+	lsps  []InstallerLanguage
 }
 
-// Doctor requests the agent doctor report and returns its raw payload JSON.
-//
-// The report is large and evolves with the agent; the raw JSON keeps this API
-// stable while allowing Swift or Go callers to decode the fields they need.
+// DoctorToolInfo describes one development tool detected by Doctor.
+type DoctorToolInfo struct {
+	// Name is the tool name, such as go or node.
+	Name string
+	// Available reports whether the tool was found.
+	Available bool
+	// Path is the resolved executable path.
+	Path string
+	// Version is the parsed tool version.
+	Version string
+	// Error is set when probing the tool failed.
+	Error string
+}
+
+// ToolCount returns the number of detected tools.
+func (r *DoctorReport) ToolCount() int {
+	if r == nil {
+		return 0
+	}
+	return len(r.tools)
+}
+
+// ToolAt returns a copy of the tool at index, or nil when out of range.
+func (r *DoctorReport) ToolAt(index int) *DoctorToolInfo {
+	if r == nil || index < 0 || index >= len(r.tools) {
+		return nil
+	}
+	tool := r.tools[index]
+	return &tool
+}
+
+// LSPCount returns the number of language server statuses.
+func (r *DoctorReport) LSPCount() int {
+	if r == nil {
+		return 0
+	}
+	return len(r.lsps)
+}
+
+// LSPAt returns a copy of the language server status at index, or nil when out
+// of range.
+func (r *DoctorReport) LSPAt(index int) *InstallerLanguage {
+	if r == nil || index < 0 || index >= len(r.lsps) {
+		return nil
+	}
+	status := r.lsps[index]
+	return &status
+}
+
+// Doctor requests the agent environment diagnostics report.
 func (s *Session) Doctor() (*DoctorReport, error) {
-	response, err := s.doRequest(&RequestOptions{
+	var wire protocol.DoctorReport
+	if err := s.doRequestTyped(&requestOptions{
 		Channel: protocol.ChannelSystem,
 		Action:  "doctor",
-		payload: struct{}{},
-	})
-	if err != nil {
+		payload: &protocol.SystemRequest{},
+	}, &wire); err != nil {
 		return nil, err
 	}
-	if err := responseError(response); err != nil {
-		return nil, err
+	report := &DoctorReport{
+		GeneratedAt:     wire.GeneratedAt.UTC().Format(time.RFC3339Nano),
+		ProtocolVersion: wire.ProtocolVersion,
+		AgentVersion:    wire.AgentVersion,
+		OS:              wire.OS,
+		Arch:            wire.Arch,
+		Hostname:        wire.Hostname,
+		Shell:           wire.Shell.Shell,
+		ShellName:       wire.Shell.ShellName,
+		LoginPath:       wire.Shell.LoginPath,
+		ShellError:      wire.Shell.Error,
+		tools:           make([]DoctorToolInfo, len(wire.Tools)),
+		lsps:            make([]InstallerLanguage, len(wire.LSPs)),
 	}
-	return &DoctorReport{PayloadJSON: response.PayloadJSON}, nil
+	for i, tool := range wire.Tools {
+		report.tools[i] = DoctorToolInfo{
+			Name:      tool.Name,
+			Available: tool.Available,
+			Path:      tool.Path,
+			Version:   tool.Version,
+			Error:     tool.Error,
+		}
+	}
+	for i, status := range wire.LSPs {
+		report.lsps[i] = installerLanguageFromProtocol(status)
+	}
+	return report, nil
 }

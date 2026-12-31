@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
+	"github.com/foxterm/foxeditor-agent/internal/mdns"
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
 	"github.com/foxterm/foxeditor-agent/internal/server"
 )
@@ -46,54 +48,54 @@ func colonFingerprint(value string) string {
 }
 
 // TestLANDiscoveryTLSAndPinning runs a real local+LAN server, discovers it over
-// UDP, connects through the discovered wss endpoint and verifies certificate
+// mDNS, connects through the discovered QUIC endpoint and verifies certificate
 // pinning failures.
 func TestLANDiscoveryTLSAndPinning(t *testing.T) {
-	localPort := freeTCPPort(t)
-	lanPort := freeTCPPort(t)
+	localPort := freeUDPPort(t)
+	lanPort := freeUDPPort(t)
 	for lanPort == localPort {
-		lanPort = freeTCPPort(t)
+		lanPort = freeUDPPort(t)
 	}
-	discoveryPort := freeUDPPort(t)
+	mdnsPort := freeUDPPort(t)
 
 	cfg := clientTestConfig()
 	cfg.Port = localPort
 	cfg.LAN = config.LANConfig{
-		Enabled:          true,
-		Host:             "127.0.0.1",
-		Port:             lanPort,
-		DiscoveryEnabled: true,
-		DiscoveryPort:    discoveryPort,
+		Enabled: true,
+		Host:    "127.0.0.1",
+		Port:    lanPort,
 	}
+	cfg.MDNS.Enabled = true
 	service, err := server.New(cfg, server.Options{
 		Version: "test",
 		LSPRoot: t.TempDir(),
 		TLSDir:  t.TempDir(),
+		MDNS: mdns.Options{
+			Port:             mdnsPort,
+			IncludeLoopback:  true,
+			AnnounceInterval: time.Hour,
+		},
+		AdvertiseIPs: []net.IP{net.IPv4(127, 0, 0, 1)},
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	runResult := make(chan error, 1)
-	go func() {
-		runResult <- service.Run(ctx)
-	}()
+	if err := service.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("server.Start: %v", err)
+	}
 	t.Cleanup(func() {
 		cancel()
-		select {
-		case err := <-runResult:
-			if err != nil {
-				t.Errorf("server.Run returned an error: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Errorf("server.Run did not stop after cancellation")
-		}
+		service.Stop()
 	})
-	waitForTCP(t, fmt.Sprintf("127.0.0.1:%d", localPort), 5*time.Second)
+	if !service.MDNSActive() {
+		t.Fatal("mDNS advertisement is not active")
+	}
 
 	client := NewClient(clientTestToken)
-	servers, err := client.DiscoverServers(discoveryPort, 3000)
+	servers, err := client.DiscoverServers(mdnsPort, 2000)
 	if err != nil {
 		t.Fatalf("DiscoverServers: %v", err)
 	}
@@ -116,14 +118,6 @@ func TestLANDiscoveryTLSAndPinning(t *testing.T) {
 	}
 	if discovered.Hostname == "" || discovered.Version != "test" {
 		t.Fatalf("incomplete discovered metadata: %+v", discovered)
-	}
-
-	wrongTokenServers, err := NewClient("fxe_wrong").DiscoverServers(discoveryPort, 300)
-	if err != nil {
-		t.Fatalf("DiscoverServers with a wrong token: %v", err)
-	}
-	if wrongTokenServers.Count() != 0 {
-		t.Fatalf("a wrong token must not discover agents: %s", describeServers(wrongTokenServers))
 	}
 
 	handler := newClientTestHandler()

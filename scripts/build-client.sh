@@ -10,7 +10,7 @@
 # Requirements:
 #   - macOS with a full Xcode installation (the iPhoneOS/macOS SDKs are required).
 #   - Go 1.26 or newer for the mobilebuild module; the repository root itself
-#     remains compatible with Go 1.23.
+#     uses the repository root module with Go 1.26.
 #   - gomobile and gobind built from the golang.org/x/mobile version pinned in
 #     mobilebuild/go.mod. Install or update them with `make client-tools`.
 #

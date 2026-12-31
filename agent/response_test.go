@@ -1,54 +1,55 @@
 package agent
 
 import (
-	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/foxterm/foxeditor-agent/internal/protocol"
 )
 
-// TestDecodeTypedResponseFastPath verifies the compact leading-status path.
-func TestDecodeTypedResponseFastPath(t *testing.T) {
-	var result struct {
-		Path string `json:"path"`
-		Size int    `json:"size"`
+// TestDecodeTypedResponseMsgp verifies typed msgp response decoding and
+// protocol error conversion.
+func TestDecodeTypedResponseMsgp(t *testing.T) {
+	payload, err := (&protocol.HostInfo{
+		OK:           true,
+		Hostname:     "stub-host",
+		AgentVersion: "stub",
+	}).MarshalMsg(nil)
+	if err != nil {
+		t.Fatalf("encode response payload: %v", err)
 	}
-	envelope := wireEnvelope{Payload: json.RawMessage(`{"ok":true,"path":"/tmp/a","size":7}`)}
+	envelope := wireEnvelope{
+		PayloadFormat: protocol.PayloadFormatMsgp,
+		OK:            true,
+		Payload:       payload,
+	}
+	var result protocol.HostInfo
 	if err := decodeTypedResponse(envelope, &result); err != nil {
 		t.Fatalf("decodeTypedResponse: %v", err)
 	}
-	if result.Path != "/tmp/a" || result.Size != 7 {
-		t.Fatalf("unexpected decoded result: %+v", result)
-	}
-}
-
-// TestDecodeTypedResponseFallback verifies status parsing when the ok field is
-// not the first field or the response is an error.
-func TestDecodeTypedResponseFallback(t *testing.T) {
-	var result struct {
-		Path string `json:"path"`
-		Size int    `json:"size"`
-	}
-	envelope := wireEnvelope{Payload: json.RawMessage(`{"path":"/tmp/a","size":7,"ok":true}`)}
-	if err := decodeTypedResponse(envelope, &result); err != nil {
-		t.Fatalf("decodeTypedResponse: %v", err)
-	}
-	if result.Path != "/tmp/a" || result.Size != 7 {
+	if result.Hostname != "stub-host" || result.AgentVersion != "stub" {
 		t.Fatalf("unexpected decoded result: %+v", result)
 	}
 
 	errorEnvelope := wireEnvelope{
-		Payload: json.RawMessage(`{"ok":false,"error":{"code":"not_found","message":"missing"}}`),
+		PayloadFormat: protocol.PayloadFormatMsgp,
+		OK:            false,
+		ErrorCode:     protocol.CodeNotFound,
+		ErrorMessage:  "missing",
 	}
-	err := decodeTypedResponse(errorEnvelope, &struct{}{})
+	err = decodeTypedResponse(errorEnvelope, &result)
 	var protocolErr *ProtocolError
-	if !errors.As(err, &protocolErr) || protocolErr.Code != "not_found" {
-		t.Fatalf("expected not_found protocol error, got %v", err)
+	if !errors.As(err, &protocolErr) || protocolErr.Code != protocol.CodeNotFound || protocolErr.Message != "missing" {
+		t.Fatalf("expected typed protocol error, got %v", err)
 	}
 
-	if err := decodeTypedResponse(wireEnvelope{Payload: json.RawMessage(`{"ok":true}`)}, nil); err != nil {
+	if err := decodeTypedResponse(wireEnvelope{OK: true, PayloadFormat: protocol.PayloadFormatMsgp}, nil); err != nil {
 		t.Fatalf("status-only success should decode: %v", err)
 	}
-	if err := decodeTypedResponse(wireEnvelope{}, &result); err == nil {
+	if err := decodeTypedResponse(wireEnvelope{OK: true, PayloadFormat: protocol.PayloadFormatMsgp}, &result); err == nil {
 		t.Fatal("empty response should fail")
+	}
+	if err := decodeTypedResponse(wireEnvelope{OK: true, PayloadFormat: protocol.PayloadFormatJSON, Payload: []byte(`{"ok":true}`)}, &result); err == nil {
+		t.Fatal("non-msgp response should fail")
 	}
 }

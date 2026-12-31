@@ -119,7 +119,7 @@ type ListResult struct {
 	Sessions []SessionInfo `json:"sessions"`
 }
 
-// Manager manages all PTY sessions on a single WebSocket connection.
+// Manager manages PTY sessions shared by all connections of one server.
 type Manager struct {
 	emit func(Event)
 

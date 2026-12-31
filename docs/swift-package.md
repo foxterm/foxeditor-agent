@@ -4,7 +4,7 @@
 
 This repository is a Swift Package that distributes the FoxEditor Agent Swift
 SDK as a prebuilt XCFramework. Add the `FoxEditorAgent` library product to an
-iOS or macOS target to talk to a local or remote agent over WebSocket. The
+iOS or macOS target to talk to a local or remote agent over QUIC. The
 package does not compile Go; Go, gomobile and a full Xcode installation are only
 needed when maintainers rebuild the checked-in XCFramework.
 
@@ -126,7 +126,7 @@ final class AgentEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
     }
 
     func onClosed(_ reason: String?) {
-        // Unexpected disconnect; reconnect when appropriate.
+        // Session ended permanently; create a new one if needed.
     }
 }
 
@@ -148,17 +148,19 @@ func connectToLocalAgent(token: String, workspace: String) throws {
 Client and session methods block the calling thread; call them from a
 background queue, not the main thread. Event callbacks run sequentially on a
 background dispatcher, so dispatch UI work to the main queue. This example uses
-the loopback listener (`ws://127.0.0.1:58920`). For an agent on another machine,
-see [Remote development](#remote-development); that flow uses authenticated
-discovery, TLS and certificate pinning.
+the loopback listener (`127.0.0.1:58920`, QUIC/TLS). For an agent on another machine,
+see [Remote development](#remote-development); that flow uses mDNS discovery,
+QUIC/TLS and the mutual token handshake.
 
 Before shipping an app:
 
 - Store the access token in secure storage such as the Keychain and treat it
   like a credential: it can execute commands through the terminal and task
   channels.
-- The SDK does not reconnect automatically. If iOS suspends the app or the
-  network drops, create a new session after the app returns to the foreground.
+- The Session reconnects automatically after a transient transport loss and
+  replays buffered events. If the app is suspended past the agent's
+  `session_resume_seconds`, detached sessions expire and `onClosed` is delivered;
+  create a new session in that case.
 
 See the [Go Mobile client SDK guide](client.md) for discovery, request/response
 APIs, events, callback rules and platform notes.
@@ -173,18 +175,19 @@ folder, editing files and watching changes.
 
 ### Prepare the remote agent
 
-The TLS LAN listener (`wss://<LAN IP>:58921/ws`) and the authenticated UDP
-discovery responder on port 58920 are enabled by default. A minimal
-`agent.json` on the remote machine:
+The LAN QUIC listener (`lan.port` defaults to 0, a random port) and mDNS
+advertisement (UDP 5353) are enabled by default. A minimal `agent.json` on the
+remote machine:
 
 ```json
 {
   "lan": {
     "enabled": true,
     "host": "0.0.0.0",
-    "port": 58921,
-    "discovery_enabled": true,
-    "discovery_port": 58920
+    "port": 0
+  },
+  "mdns": {
+    "enabled": true
   },
   "enable_fs": true,
   "enable_lsp": true,
@@ -194,22 +197,24 @@ discovery responder on port 58920 are enabled by default. A minimal
 }
 ```
 
-- Allow TCP 58921 and UDP 58920 through the remote firewall.
+- Allow UDP 5353 (mDNS) and the actual QUIC UDP port through the remote firewall. Configure a fixed `lan.port` when stable firewall/NAT rules are needed.
 - Run `foxeditor-agent token` on the remote machine to get its access token.
 - Restart the agent after changing `agent.json`.
-- The first LAN start creates a self-signed TLS identity under
-  `~/.foxeditor/tls/`. Clients pin the SHA-256 fingerprint returned by
-  authenticated discovery before sending the token. Deleting `server.crt` and
-  `server.key` rotates the identity, so clients must discover again.
+- On first start the agent creates a self-signed TLS identity under
+  `~/.foxeditor/tls/`, shared by the local and LAN QUIC listeners. Clients may
+  pin the SHA-256 fingerprint from mDNS TXT; authentication comes from the
+  mutual token handshake. Deleting `server.crt` and `server.key` rotates the
+  identity, so clients must discover again.
 - Set `lan.enabled` to `false` and restart to disable remote access. The loopback
   listener remains available for local or SSH-tunnelled connections.
 
 ### Discover and connect
 
-`discoverServers` sends the token-authenticated UDP query and returns servers
-whose replies could be verified. `connect` then uses the discovered TLS endpoint
-and pins its certificate fingerprint. Keep the event handler object referenced
-for as long as the session is used.
+`discoverServers` browses the LAN with mDNS, does not require the token, and
+never puts it in mDNS packets. `connect` uses the discovered QUIC endpoint and
+performs the mutual token handshake; it pins the certificate when TXT includes a
+fingerprint. Keep the event handler object referenced for as long as the session
+is used.
 
 ```swift
 final class RemoteEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
@@ -224,7 +229,7 @@ final class RemoteEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
     }
 
     func onClosed(_ reason: String?) {
-        // Unexpected disconnect; reconnect when appropriate.
+        // Session ended permanently; create a new one if needed.
     }
 }
 
@@ -354,7 +359,8 @@ try session.unwatch("remote-files-1")
   possibly joined by `|`).
 - Watch errors use channel `fs`, action `error` with code `watch_error`.
 - Ignored directories are not traversed unless they are the explicit watch
-  root. Watches do not survive a disconnect.
+  root. Watches survive a transport disconnect for `session_resume_seconds` and
+  are reattached automatically; they do not survive an agent restart.
 
 ### Remote language servers, terminals, tasks and installer
 
@@ -389,22 +395,28 @@ to a terminal emulator; the agent does not render escape sequences.
 - Add `NSLocalNetworkUsageDescription` to `Info.plist` when the app uses LAN
   discovery or connects to non-loopback agents. Enable the
   `com.apple.security.network.client` entitlement for a sandboxed macOS app.
-- Discovery uses UDP broadcast on the local network and does not cross routers,
-  VPNs or client-isolated Wi-Fi. Use `connectEndpoint` with the LAN address,
-  port and a trusted fingerprint instead. If the LAN listener must stay closed,
-  forward the remote loopback port over SSH and use `connectLocal` with the
-  forwarded port.
-- The TLS certificate is self-signed and pinned to the fingerprint from
-  authenticated discovery. The Bearer token is sent only after the pin matches
-  and is never sent over UDP. Rotating the TLS identity requires rediscovery.
+- mDNS discovery does not cross routers, VPNs or client-isolated Wi-Fi. Use
+  `connectEndpoint` with the LAN address, port and a trusted fingerprint instead.
+  If the LAN listener must stay closed, forward the remote loopback port over
+  SSH and use `connectLocal` with the forwarded port.
+- The certificate is self-signed. Clients may pin the mDNS TXT fingerprint, but
+  the token appears only as derived HMAC proofs and is never written to mDNS. On
+  iOS, `discoverServers` uses raw multicast and needs the
+  `com.apple.developer.networking.multicast` entitlement; native Bonjour browsing
+  followed by `connectEndpoint` is recommended. Rotating the TLS identity
+  requires rediscovery.
+- iOS needs `NSLocalNetworkUsageDescription` and the local-network permission;
+  sandboxed macOS apps need network entitlements.
 - The access token can read and write files inside `workspaceRoot` and execute
   commands, language servers and installers through `terminal`, `task` and
   `lsp`. Those process channels are not sandboxed to the workspace. Treat the
   token like an SSH key; rotate it with `foxeditor-agent token --rotate`,
   restart the agent, and update clients.
-- Sessions are tied to one WebSocket. Disconnecting ends watchers, LSP, terminal
-  and task sessions; reconnect and recreate them. The SDK does not reconnect
-  automatically.
+- A Session reconnects automatically and reattaches terminal, LSP, task and
+  watch sessions for `session_resume_seconds` (default 300). An intentional
+  server close (token rotation or agent shutdown) does not reconnect and
+  delivers `onClosed`. Local port forwards are closed on disconnect and must be
+  reopened. Logical sessions do not survive an agent restart.
 
 ## API guide
 
@@ -413,7 +425,7 @@ detail:
 
 - [Discovery and TLS](client.md#discovery-and-tls)
 - [Session API](client.md#session-api) — filesystem, LSP, installer, terminal,
-  task and raw requests
+  task and port forwarding
 - [Events](client.md#events)
 - [Errors](client.md#errors)
 - [Platform notes](client.md#platform-notes)
@@ -468,9 +480,9 @@ Then commit the updated `dist/FoxEditorAgent.xcframework` with the Go changes.
   `NSLocalNetworkUsageDescription` and, for a sandboxed macOS app, the
   `com.apple.security.network.client` entitlement.
 - **A remote agent is not discovered**: confirm the agent is on the same
-  network, UDP 58920 is allowed and Wi-Fi client isolation is disabled; use
-  `connectEndpoint` with the LAN address, port and trusted fingerprint when
-  discovery is unavailable.
+  network, mDNS UDP 5353 and the actual QUIC UDP port are allowed, and Wi-Fi
+  client isolation is disabled; use `connectEndpoint` with the LAN address, port
+  and trusted fingerprint when discovery is unavailable.
 - **TLS fingerprint mismatch or remote connection failure**: the agent's TLS
   identity may have been rotated, or the address/port is wrong. Rediscover the
   agent or verify the fingerprint out of band before retrying.

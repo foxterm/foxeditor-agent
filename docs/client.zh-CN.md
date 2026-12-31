@@ -6,9 +6,9 @@
 
 SDK 负责以下协议细节，应用无需重复实现：
 
-- 使用访问 Token 认证的 UDP 局域网发现与发现结果校验；
-- 为自签局域网证书固定 TLS 证书指纹；
-- WebSocket 升级时的 Bearer Token 鉴权；
+- mDNS/DNS-SD 局域网发现与 SRV/TXT 解析；
+- QUIC/TLS 1.3 连接、Token 双向挑战应答和可选证书指纹固定；
+- 每条连接一条 QUIC 会话，按会话流/RPC 流分发请求与事件；
 - 请求/响应关联与可配置的请求超时；
 - 在独立后台分发 goroutine 上按顺序投递服务端事件；
 - 为 `system`、`fs`、`lsp`、`installer`、`terminal`、`task` 提供类型化方法。
@@ -20,7 +20,7 @@ Go API 的注释位于 `agent/` 中。本文档说明如何构建框架、生成
 ## 环境要求
 
 - macOS 与**完整安装的 Xcode**。需要 iPhoneOS、iPhoneSimulator 与 macOS SDK。当 `xcode-select` 指向 CommandLineTools 时，构建脚本可以自动改用 `/Applications/Xcode.app/Contents/Developer`。
-- `mobilebuild/` 需要 Go **1.26 或更新版本**。仓库根目录与守护进程本身仍然兼容 Go 1.23。
+- `mobilebuild/` 和仓库根模块都需要 Go **1.26 或更新版本**。
 - `gomobile` 与 `gobind` 必须由 `mobilebuild/go.mod` 中固定的 `golang.org/x/mobile` 版本构建。构建脚本会拒绝版本不匹配的工具。
 - 部署目标：默认 **iOS 14.0+** 与 **macOS 14.0+**。构建脚本会应用这些最低版本，`Package.swift` 也声明相同平台。
 
@@ -166,7 +166,7 @@ final class AgentEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
 - 返回可空对象并带 Go error 的方法，会被导入为返回**非可选**结果的 `throws` 方法。例如 `try client.connectLocal(58920, handler: events)` 返回 `FoxEditorAgentSession`。
 - `Session.Close` 对应 `try session.close()`；`Session.IsClosed` 在 Swift 中仍然是方法：`session.isClosed()`。
 - `Event.ChangeAt` 被导入为 `event.change(at:)`；`Event.ChangeCount` 是 `event.changeCount()`。
-- 环境体检方法为 `try session.doctor()`，返回 `FoxEditorAgentDoctorReport`；其 `payloadJSON` 属性包含原始报告。
+- 环境体检方法为 `try session.doctor()`，返回类型化 `FoxEditorAgentDoctorReport`（包含 `generatedAt`、平台字段、Shell 信息，以及 `toolCount()`/`toolAt(_:)`、`lspCount()`/`lspAt(_:)` 集合）。
 - Go 的 slice 与 map 不会导出。集合结果使用 `count()` 与 `at(_:)`；列表参数用 `FoxEditorAgentStringList` 构造。
 
 ## 快速开始
@@ -253,13 +253,13 @@ func runBuild(token: String, workspace: String) throws {
 完整的远程开发流程（包括打开远程目录、读写文件与监听变更）见
 [远程开发](swift-package.zh-CN.md#远程开发)。
 
-本机回环监听使用明文 `ws://`，这是同机连接的标准路径：
+本机回环监听使用 QUIC/TLS，固定端口 `127.0.0.1:58920`；没有明文 `ws://` 例外：
 
 ```swift
 let session = try client.connectLocal(58920, handler: events)
 ```
 
-连接其他机器时，使用访问 Token 发现 Agent，并通过校验后的结果连接：
+连接其他机器时，使用 mDNS 发现 Agent，再通过 QUIC 连接：
 
 ```swift
 let servers = try client.discoverServers(0, timeoutMilliseconds: 3000)
@@ -267,13 +267,13 @@ for index in 0..<servers.count() {
     guard let server = servers.at(index) else { continue }
     print("\(server.hostname) \(server.address):\(server.port)")
 
-    // Uses wss:// and pins server.fingerprint automatically.
+    // QUIC/TLS + Token 双向握手；有指纹时自动固定证书。
     let session = try client.connect(server, handler: events)
     // ...
 }
 ```
 
-只要 `Server.fingerprint` 非空，`Client.Connect` 就会启用 TLS 并把证书固定为该 SHA-256 值。连接没有指纹的非回环地址会在任何网络 I/O 之前被拒绝。也可以手动指定端点：
+只要 `Server.fingerprint` 非空，`Client.Connect` 就会在 QUIC TLS 握手时固定该 SHA-256 证书指纹；没有指纹时仍由 Token 双向握手完成认证。也可以手动指定端点：
 
 ```swift
 let session = try client.connectEndpoint(
@@ -284,9 +284,9 @@ let session = try client.connectEndpoint(
 )
 ```
 
-发现需要访问 Token。查询与应答报文使用 Token 派生的密钥做 HMAC 认证，Token 本身从不通过 UDP 发送。WebSocket 握手阶段还会再次校验证书指纹，因此 Bearer Token 只会在固定指纹匹配后发送。
+`DiscoverServers` 使用 mDNS（默认 UDP 5353），不需要 Token，Token 也不会出现在 mDNS 报文中。连接建立后，客户端在控制流上执行 `AuthHello/AuthChallenge/AuthFinish`，Token 只以派生 HMAC 证明的形式出现。`DiscoverServers` 的端口参数传 0 或负数时使用 5353，超时默认 3 秒。
 
-如果 Agent 的 TLS 身份发生轮换，旧指纹会失效，需要重新发现后再连接。`DiscoverServers` 接受端口与超时参数；传入零或负数时使用 UDP 端口 58920 与 3 秒超时。
+如果 Agent 的 TLS 身份发生轮换，旧指纹会失效；重新发现后会得到新的 `fp`。如果 mDNS 不可用，请手动调用 `connectEndpoint`。应用如果只使用原生 Bonjour 浏览服务，也可以把解析出的 host/port 传给 `connectEndpoint`。
 
 ## Session API
 
@@ -303,10 +303,12 @@ session.server()                    // FoxEditorAgentServer? (endpoint copy)
 let info = try session.info()       // FoxEditorAgentHostInfo
 let features = try session.features()
 let ping = try session.ping()
-let report = try session.doctor()   // report.payloadJSON is the raw report
+let report = try session.doctor()   // typed DoctorReport
 ```
 
 `Host()` 由初始 ready 事件填充，`Info()` 会刷新它。`SetRequestTimeoutMilliseconds(0)` 是默认值，表示单个请求不设超时。该设置作用于该 Session 的所有请求。安装/卸载语言服务器可能需要数分钟，因此安装或卸载时不要设置过短的全局请求超时。
+
+Session 能在短暂的传输中断后恢复。客户端会自动重连、重新接入已知的终端、LSP、任务、文件监听和安装会话，并按每个会话最后收到的序号重放事件。恢复期间 `isClosed()` 保持 false；此时发起的请求可能返回传输错误，或等待终端输入重试。只有服务端主动关闭（例如 Token 轮换、Agent 停止）、显式 `close()` 或会话无法重新接入时才会调用 `OnClosed`。断开期间会话在 Agent 端保留 `session_resume_seconds`（Agent 配置，默认 300）秒。传输断开时本机端口转发监听会被关闭，重连后需要重新打开。
 
 ### 文件系统
 
@@ -366,7 +368,7 @@ let terminals = try session.listTerminals()
 try session.closeTerminal("term-1")
 ```
 
-终端输出以 `terminal`/`output` 事件送达，`event.data` 已从 Base64 解码为 `Data?`；退出码在随后的 `terminal`/`exit` 事件中给出。输出可能早于 `createTerminal` 返回，因此预选 `sessionID` 有利于关联早期事件。
+终端输出以 `terminal`/`output` 事件送达，`event.data` 直接是原始字节；退出码在随后的 `terminal`/`exit` 事件中给出。输出可能早于 `createTerminal` 返回，因此预选 `sessionID` 有利于关联早期事件。
 
 `TerminalOptions.args` 为 nil 时使用 Agent 默认的登录 Shell 参数；非空但为空的列表表示不传参数；在 Swift 中用 `FoxEditorAgentStringList()` 创建空列表。
 
@@ -389,21 +391,22 @@ let tasks = try session.listTasks()
 - 输出以 `task`/`output` 事件送达，`event.stream` 为 `"stdout"` 或 `"stderr"`，`event.data` 已解码。最终事件为 `task`/`exit`，带退出码。输出可能早于 `runTask` 返回。
 - `cancelTask` 向整个进程组发信号，退出结果通过事件流报告。
 
-### 原始请求
+### 端口转发
+
+`ForwardTCP` 请求 Agent 打开隧道，并在本机启动 TCP 监听。目标必须通过 Agent 的转发白名单（默认只有回环地址）。
 
 ```swift
-let options = FoxEditorAgentRequestOptions()
-options.channel = "system"
-options.action = "info"
-options.payloadJSON = "{}" // Defaults to "{}" when empty.
-
-let response = try session.request(options)
-if !response.ok {
-    print(response.errorCode, response.errorMessage)
-}
+let forward = try session.forwardTCP(
+    "127.0.0.1",
+    remotePort: 8080,
+    localHost: "127.0.0.1",
+    localPort: 0
+)
+defer { try? forward.close() }
+print(forward.localAddress() ?? "")
 ```
 
-`Request` 返回原始协议响应。Swift 方法只在传输或连接失败时抛出异常；协议失败由 `response.ok == false` 加 `errorCode`、`errorMessage`、`payloadJSON` 表示。需要稳定结构化错误码而不想解析 `NSError` 时，应使用这种方式。
+每个本地 TCP 连接都会新开一条到 Agent 的 QUIC 流，并桥接到目标。这些调用会阻塞，请放在后台线程。`Forward` 只在 Session 存活期间有效；关闭 Session 会关闭所有本机转发监听。
 
 ## 事件
 
@@ -420,8 +423,9 @@ func onClosed(_ reason: String?)
 | --- | --- |
 | `channel`、`action` | 事件通道与动作。 |
 | `sessionID` | 关联 LSP、终端、任务、监听与安装事件。 |
+| `seq` | 每会话事件序号，跨重连递增。 |
 | `language`、`workspaceRoot` | Agent 提供的可选上下文。 |
-| `payloadJSON` | 精确的事件 payload。 |
+| `payloadJSON` | `lsp`/`message` 事件的原始 JSON-RPC payload；类型化 msgp 事件为空。 |
 | `ok`、`errorCode`、`errorMessage` | 已知 Agent 事件的协议状态。 |
 | `data` | 终端与任务输出解码后的 `Data?`。 |
 | `text` | 例如 `lsp/stderr` 等事件的解码文本。 |
@@ -436,7 +440,8 @@ func onClosed(_ reason: String?)
 - 回调在独立后台分发 goroutine 上按顺序调用。不要直接更新 UI，应切回主线程。
 - 回调中可以调用 Session 方法，包括 `close()`。慢速或阻塞的回调会推迟后续事件投递，但请求仍会处理，因为事件队列与响应读取是分开的。
 - 事件队列有序且无界。请保持回调短小，避免快速生产的事件形成无界积压。
-- 意外断连时，先投递已排队的事件，再调用 `OnClosed`；应用主动调用 `close()` 时不会调用 `OnClosed`，尚未投递的事件会被丢弃。
+- 短暂断连会触发自动重连和事件重放，不会调用 `OnClosed`；已经投递过的事件会按 `seq` 去重。
+- 服务端主动关闭（Token 轮换、服务停止）、不可恢复的连接失败或显式 `close()` 时，先投递已排队的事件，再调用 `OnClosed`；显式 `close()` 会丢弃尚未投递的事件。
 - `OnClosed` 最多调用一次；之后 Session 释放事件处理器引用。
 - 原始 LSP message 事件（`channel == "lsp"`、`action == "message"`）只暴露信封与 `payloadJSON`，类型化字段不会填充。
 
@@ -448,14 +453,14 @@ Swift 事件处理器在后台线程被调用时，应像快速开始示例那�
 - `FoxEditorAgentEnvironment`：`set(_:value:)`、`remove(_:)`、`count()`、`clear()`。使用 `FoxEditorAgentEnvironment()` 创建。
 - `FoxEditorAgentServer`：`address`、`port`、`fingerprint`、`hostname`、`version`。建立连接只需要 `address`、`port`、`fingerprint`。
 - `FoxEditorAgentHostInfo`：主机与 Agent 元数据，包括 `agentVersion`、`protocolVersion`、`hostname`、`os`、`arch`、`pid`、`startedAt`、`uptimeSeconds` 与 `features`。
-- `FoxEditorAgentFeatureSet`：`system`、`fs`、`lsp`、`installer`、`terminal`、`task` 布尔开关。
+- `FoxEditorAgentDoctorReport`：`generatedAt`、`protocolVersion`、`agentVersion`、`os`、`arch`、`hostname`、Shell 字段（`shell`、`shellName`、`loginPath`、`shellError`）、`toolCount()`/`toolAt(_:)` 与 `lspCount()`/`lspAt(_:)`；`FoxEditorAgentDoctorToolInfo` 包含 `name`、`available`、`path`、`version`、`error`。
+- `FoxEditorAgentFeatureSet`：`system`、`fs`、`lsp`、`installer`、`terminal`、`task`、`forward` 布尔开关。
 - `FoxEditorAgentFSListResult`：`count()`、`at(_:)`、`workspaceRoot`、`path`。`FSEntry` 包含 `name`、`path`、`relativePath`、`isDir`、`isSymlink`、`size`、`modTime`、`mode`。
 - `FoxEditorAgentFSReadResult`：`content`（`Data?`）、`encoding`、`size`、`modTime`、`mode`、`workspaceRoot`、`path`。
 - `FoxEditorAgentFSWriteResult`：`workspaceRoot`、`path`、`encoding`、`size`、`modTime`。
 - `FoxEditorAgentFSWatchResult`：`watchID`、`workspaceRoot`、`path`。
 - `FoxEditorAgentServerList`：`count()`、`at(_:)`。
 - `FoxEditorAgentInstallerList`、`FoxEditorAgentLSPListResult`、`FoxEditorAgentTaskList`、`FoxEditorAgentTerminalList`：`count()`、`at(_:)`。
-- `FoxEditorAgentResponse`：`requestID`、`channel`、`action`、`sessionID`、`ok`、`errorCode`、`errorMessage`、`payloadJSON`。
 
 公开 API 中没有 Go slice、map、`uint64` 或非指针嵌套结构体，因为 gobind 无法绑定它们。因此列表结果使用 `count()`/`at(_:)`，嵌套选项使用可选对象属性。
 
@@ -472,30 +477,31 @@ do {
 }
 ```
 
-传输类失败（连接被拒绝、超时、TLS 指纹不匹配）同样抛出 `NSError`，但其消息不是协议错误码。应用需要精确的 `errorCode` 时，请使用 `session.request(_:)`，不要依赖消息格式。
+传输类失败（连接被拒绝、超时、TLS 指纹不匹配）同样抛出 `NSError`，但其消息不是协议错误码。协议失败时，稳定错误码是 `NSError` 描述中第一个 `": "` 之前的前缀；需要精确错误码时请按此规则解析，不要依赖完整消息文本。
 
-Go 的 `ProtocolError` 类型会被 gobind 导出为 `FoxEditorAgentProtocolError`，但 Go error 在 Swift 中桥接为 `NSError`；不要把捕获到的错误强制转换到该类。类型化方法的稳定错误码在消息前缀中，原始请求则直接提供 `Response.errorCode`。
+Go 的 `ProtocolError` 类型会被 gobind 导出为 `FoxEditorAgentProtocolError`，但 Go error 在 Swift 中桥接为 `NSError`；不要把捕获到的错误强制转换到该类。
 
 ## 平台注意事项
 
 ### iOS
 
-- 应用执行局域网发现或连接局域网 Agent 时，在 `Info.plist` 中添加 `NSLocalNetworkUsageDescription`。缺少该字段时 iOS 可能拒绝局域网访问。模拟器上的回环连接通常不需要该权限，但添加描述没有坏处。
-- iOS 在后台挂起应用时可能关闭连接。回到前台后应重新连接；SDK 不实现自动重连。
+- 应用执行局域网发现或连接局域网 Agent 时，在 `Info.plist` 中添加 `NSLocalNetworkUsageDescription`。缺少该字段时 iOS 可能拒绝局域网访问。
+- `DiscoverServers` 使用 Go 原始组播 socket；iOS 需要 `com.apple.developer.networking.multicast` entitlement，否则请用原生 Bonjour 浏览，并把得到的 host/port 传给 `connectEndpoint`。
+- iOS 在后台挂起应用时可能关闭连接。应用仍在运行时 SDK 会自动重连并重放缓冲事件；若挂起时间超过 Agent 的 `session_resume_seconds`，断开期间会话已过期，恢复后调用 `OnClosed`，需要重新创建会话级资源。
 - XCFramework 为静态库，无需嵌入。
 - App Transport Security 作用于 URL Loading System。SDK 使用 Go 网络栈并做证书固定，因此不需要 ATS 例外。
 
 ### macOS
 
-- 如果应用启用 App Sandbox，需要开启出站网络权限（`com.apple.security.network.client`）以支持 WebSocket 与发现流量。
+- 如果应用启用 App Sandbox，需要开启网络权限（`com.apple.security.network.client`，必要时还包括 `com.apple.security.network.server`）以支持 QUIC 与发现流量。
 - 较新的 macOS 版本会对局域网流量应用本地网络隐私控制。应用使用局域网发现或非回环连接时，添加 `NSLocalNetworkUsageDescription`。
-- 回环 `ws://127.0.0.1` 连接不使用 TLS，也不需要局域网权限。
+- 回环 `127.0.0.1` 连接同样使用 QUIC/TLS 和 Token 认证；它通常不需要局域网权限。
 
-访问 Token 可以通过 `terminal` 与 `task` 执行命令。请使用 Keychain（或应用对应的安全存储）保存它，并像凭据一样对待。SDK 从不通过 UDP 发送 Token；只有配置的 TLS 指纹匹配后才会发送 Bearer Token。
+访问 Token 可以通过 `terminal` 与 `task` 执行命令。请使用 Keychain（或应用对应的安全存储）保存它，并像凭据一样对待。SDK 从不把 Token 写入 mDNS，也不在网络上明文发送 Token；它只发送由 Token 派生的挑战应答证明。
 
 ## 测试与验证
 
-Go 客户端包包含集成测试，覆盖回环连接、主机信息、类型化通道方法、文件监听、终端/任务事件流、LSP 转发、安装器列表、请求超时、回调重入、事件顺序、意外断连、局域网发现与 TLS 指纹固定。运行方式：
+Go 客户端包包含集成测试，覆盖回环 QUIC 连接、主机信息、类型化通道方法、文件监听、终端/任务事件流、LSP 转发、安装器列表、请求超时、回调重入、事件顺序、意外断连、mDNS 发现与 TLS 指纹固定。运行方式：
 
 ```bash
 go test ./agent -count=1

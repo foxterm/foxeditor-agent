@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/discovery"
 	"github.com/foxterm/foxeditor-agent/internal/lsp"
+	"github.com/foxterm/foxeditor-agent/internal/mdns"
 	"github.com/foxterm/foxeditor-agent/internal/server"
 	"github.com/foxterm/foxeditor-agent/internal/service"
 )
@@ -80,15 +80,17 @@ Usage:
 Commands:
   start [--host HOST] [--port PORT]
         Start the agent in the foreground. --host must be a loopback address;
-        LAN TLS and UDP discovery follow the "lan" section of agent.json.
+        the local QUIC listener uses the fixed loopback port. The LAN QUIC
+        port defaults to random and is advertised over mDNS; see "lan" and
+        "mdns" in agent.json.
         Explicit --host/--port values are persisted to agent.json so that
         "token" prints matching details.
   token [--rotate]
         Print Host, Port, Token and the foxeditor:// import URI.
-        --rotate generates a new token; restart a running agent afterwards.
-  discover [--timeout DURATION] [--json] [--token TOKEN] [--port PORT]
-        Discover foxeditor-agent instances on the LAN over UDP and print
-        verified wss endpoints with TLS certificate fingerprints.
+        --rotate generates and persists a new token; a running agent reloads it.
+  discover [--timeout DURATION] [--json] [--port PORT]
+        Discover foxeditor-agent instances on the LAN with mDNS/DNS-SD and
+        print their QUIC endpoints and TLS certificate fingerprints.
   lsp list
         Show installed/available language servers.
   lsp install <language>
@@ -218,10 +220,11 @@ func runStart(args []string, stderr io.Writer) int {
 	logger := log.New(stderr, "foxeditor-agent: ", log.LstdFlags)
 	logger.Printf("Config file: %s (use `foxeditor-agent token` to view connection details)", store.Path())
 	srv, err := server.New(cfg, server.Options{
-		Version: version,
-		Logger:  logger,
-		LSPRoot: store.LSPRoot(),
-		TLSDir:  store.TLSDir(),
+		Version:     version,
+		Logger:      logger,
+		LSPRoot:     store.LSPRoot(),
+		TLSDir:      store.TLSDir(),
+		ConfigStore: store,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "failed to initialize server: %v\n", err)
@@ -263,7 +266,7 @@ func runToken(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "failed to rotate token: %v\n", err)
 			return 1
 		}
-		fmt.Fprintln(stderr, "Token rotated; a running agent must be restarted to use the new token.")
+		fmt.Fprintln(stderr, "Token rotated; a running agent reloads it from agent.json automatically.")
 	} else {
 		cfg, err = store.Load()
 		if err != nil {
@@ -284,16 +287,15 @@ func connectionURI(cfg *config.Config) string {
 		url.QueryEscape(cfg.Host), cfg.Port, url.QueryEscape(cfg.Token))
 }
 
-// runDiscover discovers foxeditor-agent instances on the LAN using UDP and
-// prints verified wss endpoints with TLS certificate fingerprints.
+// runDiscover discovers foxeditor-agent instances on the LAN using
+// mDNS/DNS-SD and prints their QUIC endpoints.
 func runDiscover(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("discover", stderr)
-	timeout := fs.Duration("timeout", 3*time.Second, "how long to wait for discovery replies")
+	timeout := fs.Duration("timeout", 3*time.Second, "how long to browse for mDNS replies")
 	jsonOutput := fs.Bool("json", false, "print results as JSON")
-	token := fs.String("token", "", "access token (defaults to agent.json)")
-	port := fs.Int("port", 0, "UDP discovery port (defaults to agent.json or 58920)")
+	port := fs.Int("port", 0, "mDNS port (default 5353)")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: foxeditor-agent discover [--timeout DURATION] [--json] [--token TOKEN] [--port PORT]")
+		fmt.Fprintln(stderr, "Usage: foxeditor-agent discover [--timeout DURATION] [--json] [--port PORT]")
 		fs.PrintDefaults()
 	}
 	if cont, code := parseFlagSet(fs, args); !cont {
@@ -311,74 +313,41 @@ func runDiscover(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--port must be between 1 and 65535")
 		return 2
 	}
-
-	var cfg *config.Config
-	if strings.TrimSpace(*token) == "" || *port == 0 {
-		store, storeErr := config.DefaultStore()
-		if storeErr != nil {
-			fmt.Fprintf(stderr, "unable to determine config directory: %v\n", storeErr)
-			return 1
-		}
-		_, statErr := os.Stat(store.Path())
-		if statErr == nil {
-			loaded, loadErr := store.Load()
-			if loadErr != nil {
-				fmt.Fprintf(stderr, "failed to load config: %v\n", loadErr)
-				return 1
-			}
-			cfg = loaded
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			fmt.Fprintf(stderr, "failed to read config: %v\n", statErr)
-			return 1
-		}
-	}
-	discoveryToken := strings.TrimSpace(*token)
-	if discoveryToken == "" {
-		if cfg == nil {
-			fmt.Fprintln(stderr, "no access token available; run 'foxeditor-agent token' or pass --token")
-			return 1
-		}
-		discoveryToken = cfg.Token
-	}
-	discoveryPort := *port
-	if discoveryPort == 0 {
-		if cfg != nil {
-			discoveryPort = cfg.LAN.DiscoveryPort
-		}
-		if discoveryPort == 0 {
-			discoveryPort = config.DefaultDiscoveryPort
-		}
-	}
-
 	ctx, stop := signalContext()
 	defer stop()
-	results, err := discovery.Discover(ctx, discoveryToken, discoveryPort, *timeout, nil)
+	discoveryPort := *port
+	if discoveryPort == 0 {
+		discoveryPort = mdns.DefaultPort
+	}
+	endpoints, err := mdns.Browse(ctx, *timeout, mdns.Options{Port: discoveryPort})
 	if err != nil {
 		fmt.Fprintf(stderr, "discovery failed: %v\n", err)
 		return 1
 	}
 	if *jsonOutput {
-		if results == nil {
-			results = []discovery.Result{}
+		if endpoints == nil {
+			endpoints = []mdns.Endpoint{}
 		}
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
-		if err := encoder.Encode(results); err != nil {
+		if err := encoder.Encode(endpoints); err != nil {
 			fmt.Fprintf(stderr, "failed to encode discovery results: %v\n", err)
 			return 1
 		}
 		return 0
 	}
-	if len(results) == 0 {
+	if len(endpoints) == 0 {
 		fmt.Fprintln(stdout, "No agents found.")
 		return 0
 	}
-	fmt.Fprintf(stdout, "Found %d verified agent(s):\n", len(results))
-	for _, result := range results {
-		fmt.Fprintln(stdout, result.URL())
-		fmt.Fprintf(stdout, "  hostname: %s\n", result.Hostname)
-		fmt.Fprintf(stdout, "  version: %s\n", result.Version)
-		fmt.Fprintf(stdout, "  TLS fingerprint: %s\n", result.Fingerprint)
+	fmt.Fprintf(stdout, "Found %d agent(s):\n", len(endpoints))
+	for _, endpoint := range endpoints {
+		fmt.Fprintf(stdout, "%s (%s) port %d\n", endpoint.Instance, endpoint.Host, endpoint.Port)
+		for _, ip := range endpoint.IPs {
+			fmt.Fprintf(stdout, "  address: %s\n", ip)
+		}
+		fmt.Fprintf(stdout, "  version: %s\n", endpoint.TXTValue("v"))
+		fmt.Fprintf(stdout, "  TLS fingerprint: %s\n", endpoint.TXTValue("fp"))
 	}
 	return 0
 }

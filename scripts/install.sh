@@ -582,8 +582,8 @@ build_from_source() {
 	go_version="$(go env GOVERSION 2>/dev/null || go version | awk '{print $3}')"
 	major="$(printf '%s' "$go_version" | sed -E 's/^go([0-9]+)\.([0-9]+).*/\1/')"
 	minor="$(printf '%s' "$go_version" | sed -E 's/^go([0-9]+)\.([0-9]+).*/\2/')"
-	if ! [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] || [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 23 ]; }; then
-		say_err "error: Go 1.23+ is required (found %s)." "错误：需要 Go 1.23+（当前为 %s）。" "$go_version"
+	if ! [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] || [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 26 ]; }; then
+		say_err "error: Go 1.26+ is required (found %s)." "错误：需要 Go 1.26+（当前为 %s）。" "$go_version"
 		exit 1
 	fi
 	TARGET_VERSION="$(normalize_version "$SOURCE_VERSION")"

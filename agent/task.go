@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
 )
@@ -70,19 +71,6 @@ func (l *TaskList) At(index int) *TaskInfo {
 	return &info
 }
 
-type taskInfoWire struct {
-	SessionID string `json:"sessionId"`
-	PID       int    `json:"pid"`
-	Command   string `json:"command"`
-	Mode      string `json:"mode"`
-	Cwd       string `json:"cwd"`
-	StartedAt string `json:"startedAt"`
-}
-
-type taskListWire struct {
-	Tasks []taskInfoWire `json:"tasks"`
-}
-
 // RunTask starts a streaming command or executable.
 //
 // RunTask acknowledges the spawn immediately; stdout and stderr arrive as
@@ -105,21 +93,20 @@ func (s *Session) RunTask(options *TaskOptions) (*TaskInfo, error) {
 		}
 		argsPtr = &args
 	}
-	requestPayload := struct {
-		Command string            `json:"command"`
-		Args    *[]string         `json:"args,omitempty"`
-		Shell   string            `json:"shell,omitempty"`
-		Cwd     string            `json:"cwd,omitempty"`
-		Env     map[string]string `json:"env,omitempty"`
-	}{
-		Command: options.Command,
-		Args:    argsPtr,
-		Shell:   options.Shell,
-		Cwd:     options.Cwd,
-		Env:     options.Env.snapshot(),
+	requestPayload := &protocol.TaskRequest{
+		SessionID:     options.SessionID,
+		WorkspaceRoot: options.WorkspaceRoot,
+		Command:       options.Command,
+		Shell:         options.Shell,
+		Cwd:           options.Cwd,
+		Env:           options.Env.snapshot(),
+		HasArgs:       options.Args != nil,
 	}
-	var wire taskInfoWire
-	if err := s.doRequestTyped(&RequestOptions{
+	if argsPtr != nil {
+		requestPayload.Args = *argsPtr
+	}
+	var wire protocol.TaskStartResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelTask,
 		Action:        "run",
 		SessionID:     options.SessionID,
@@ -134,7 +121,7 @@ func (s *Session) RunTask(options *TaskOptions) (*TaskInfo, error) {
 		Mode:      wire.Mode,
 		Cwd:       wire.Cwd,
 		PID:       wire.PID,
-		StartedAt: wire.StartedAt,
+		StartedAt: "",
 	}, nil
 }
 
@@ -145,21 +132,21 @@ func (s *Session) CancelTask(sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
 	}
-	return s.doRequestTyped(&RequestOptions{
+	return s.doRequestTyped(&requestOptions{
 		Channel:   protocol.ChannelTask,
 		Action:    "cancel",
 		SessionID: sessionID,
-		payload:   struct{}{},
+		payload:   &protocol.TaskRequest{},
 	}, nil)
 }
 
 // ListTasks returns the tasks owned by this connection.
 func (s *Session) ListTasks() (*TaskList, error) {
-	var wire taskListWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.TaskListResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel: protocol.ChannelTask,
 		Action:  "list",
-		payload: struct{}{},
+		payload: &protocol.TaskRequest{},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -171,7 +158,7 @@ func (s *Session) ListTasks() (*TaskList, error) {
 			Mode:      task.Mode,
 			Cwd:       task.Cwd,
 			PID:       task.PID,
-			StartedAt: task.StartedAt,
+			StartedAt: task.StartedAt.Format(time.RFC3339Nano),
 		}
 	}
 	return result, nil

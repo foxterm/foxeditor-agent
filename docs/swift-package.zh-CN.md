@@ -4,7 +4,7 @@
 
 本仓库是一个 Swift Package，以预编译 XCFramework 的形式分发 FoxEditor Agent
 Swift SDK。把 `FoxEditorAgent` 库产品加入 iOS 或 macOS target，即可通过
-WebSocket 连接本机或远程 Agent。这个 package 不编译 Go；只有维护者重新构建仓库中
+QUIC 连接本机或远程 Agent。这个 package 不编译 Go；只有维护者重新构建仓库中
 提交的 XCFramework 时，才需要 Go、gomobile 和完整 Xcode。
 
 生成的 Swift API 说明见
@@ -134,14 +134,15 @@ func connectToLocalAgent(token: String, workspace: String) throws {
 
 Client 与 Session 方法会阻塞调用线程，请放在后台队列调用，不要在主线程序列上调用。
 事件回调在后台分发线程中按顺序执行，更新 UI 需要切回主线程。本示例连接本机回环监听
-（`ws://127.0.0.1:58920`）。连接其他机器的 Agent 请见[远程开发](#远程开发)；该流程使用
-经认证的发现、TLS 与证书固定。
+（`127.0.0.1:58920`，QUIC/TLS）。连接其他机器的 Agent 请见[远程开发](#远程开发)；该流程使用
+mDNS 发现、QUIC/TLS 与 Token 双向握手。
 
 发布 App 前还需要：
 
 - 把访问 Token 保存在 Keychain 等安全存储中，并把它当作凭据对待：通过 terminal 与
   task 通道可以执行命令。
-- SDK 不会自动重连。iOS 挂起 App 或网络断开后，应在 App 回到前台时创建新 Session。
+- Session 会在短暂传输中断后自动重连并重放缓冲事件。若 iOS 挂起时间超过 Agent 的
+  `session_resume_seconds`，断开期间会话会过期，恢复后调用 `onClosed`；此时请创建新 Session。
 
 发现、请求/响应 API、事件、回调规则与平台注意事项见
 [Go Mobile 客户端 SDK 指南](client.zh-CN.md)。
@@ -154,7 +155,7 @@ Agent 准备、连接、打开远程目录、编辑文件与监听变更。
 
 ### 准备远程 Agent
 
-TLS 局域网监听（`wss://<LAN IP>:58921/ws`）和 UDP 发现应答器（58920）默认开启。远程
+局域网 QUIC 监听（`lan.port` 默认 0，随机端口）和 mDNS 发布（UDP 5353）默认开启。远程
 机器上的最小 `agent.json`：
 
 ```json
@@ -162,9 +163,10 @@ TLS 局域网监听（`wss://<LAN IP>:58921/ws`）和 UDP 发现应答器（5892
   "lan": {
     "enabled": true,
     "host": "0.0.0.0",
-    "port": 58921,
-    "discovery_enabled": true,
-    "discovery_port": 58920
+    "port": 0
+  },
+  "mdns": {
+    "enabled": true
   },
   "enable_fs": true,
   "enable_lsp": true,
@@ -174,19 +176,20 @@ TLS 局域网监听（`wss://<LAN IP>:58921/ws`）和 UDP 发现应答器（5892
 }
 ```
 
-- 防火墙放行 TCP 58921 与 UDP 58920。
+- 防火墙放行 UDP 5353（mDNS）与实际 QUIC UDP 端口。需要稳定防火墙/NAT 规则时，把 `lan.port` 配置为固定值。
 - 在远程机器上执行 `foxeditor-agent token` 获取访问 Token。
 - 修改 `agent.json` 后重启 Agent。
-- 首次启动 LAN 时会在 `~/.foxeditor/tls/` 下生成自签 TLS 身份。客户端在发送 Token 前
-  固定经认证发现返回的 SHA-256 指纹。删除 `server.crt` 与 `server.key` 会轮换身份，
-  客户端必须重新发现。
+- 首次启动时会在 `~/.foxeditor/tls/` 下生成自签 TLS 身份，本机与局域网共用。客户端可以使用
+  mDNS TXT 中的 SHA-256 指纹固定证书；真正的认证由 Token 双向握手完成。删除 `server.crt`
+  与 `server.key` 会轮换身份，客户端需要重新发现。
 - 把 `lan.enabled` 设为 `false` 并重启可关闭远程访问。本机回环监听仍可用，可通过 SSH
   隧道连接。
 
 ### 发现与连接
 
-`discoverServers` 发送经 Token 认证的 UDP 查询，返回校验通过的服务器。`connect` 使用
-发现的 TLS 端点并固定证书指纹。请在 Session 使用期间保持事件处理器对象引用。
+`discoverServers` 使用 mDNS 浏览服务，不需要 Token，也不把 Token 写入 mDNS。`connect`
+使用发现的 QUIC 端点并执行 Token 双向握手；TXT 有指纹时固定证书。请在 Session 使用期间
+保持事件处理器对象引用。
 
 ```swift
 final class RemoteEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
@@ -201,7 +204,7 @@ final class RemoteEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
     }
 
     func onClosed(_ reason: String?) {
-        // Unexpected disconnect; reconnect when appropriate.
+        // Session 已永久结束；如需要请创建新 Session。
     }
 }
 
@@ -220,8 +223,8 @@ func connectToRemoteAgent(token: String, workspace: String) throws {
 }
 ```
 
-多个 Agent 应答时，可按 `server.hostname` 或 `server.address` 选择。UDP 发现无法跨
-子网或 VPN 时，使用已知端点与受信任指纹连接：
+多个 Agent 应答时，可按 `server.hostname` 或 `server.address` 选择。mDNS 无法跨子网或
+VPN 时，使用已知端点与受信任指纹连接：
 
 ```swift
 let session = try client.connectEndpoint(
@@ -317,7 +320,7 @@ try session.unwatch("remote-files-1")
   `change(at:)` 条目包含 `path`、`relativePath` 与 `op`（`create`、`write`、`remove`、
   `rename`、`chmod`，可能以 `|` 连接）。
 - 监听错误使用 `fs` 通道、`error` 动作，错误码为 `watch_error`。
-- 被忽略的目录不会遍历，除非它本身就是显式指定的监听根目录。断线后监听不会保留。
+- 被忽略的目录不会遍历，除非它本身就是显式指定的监听根目录。监听在传输断开后保留 `session_resume_seconds` 并由同一 Session 自动重新接入；Agent 重启后不保留。
 
 ### 远程语言服务器、终端、任务与安装器
 
@@ -350,16 +353,20 @@ try session.sendTerminalText("term-1", text: "git status\n")
 - App 使用局域网发现或连接非回环 Agent 时，在 `Info.plist` 添加
   `NSLocalNetworkUsageDescription`。沙盒化的 macOS App 启用
   `com.apple.security.network.client` entitlement。
-- 发现使用局域网 UDP 广播，不会跨路由器、VPN 或启用客户端隔离的 Wi-Fi。此时改用
-  `connectEndpoint` 指定局域网地址、端口与受信任指纹。如果必须关闭 LAN 监听，可通过
-  SSH 转发远程回环端口，并用 `connectLocal` 连接转发端口。
-- TLS 证书为自签，并固定到经认证发现返回的指纹。Bearer Token 只在指纹匹配后发送，
-  且不会通过 UDP 发送。轮换 TLS 身份后需要重新发现。
+- mDNS 发现不会跨路由器、VPN 或启用客户端隔离的 Wi-Fi；这些环境请改用 `connectEndpoint`
+  指定局域网地址、端口与受信任指纹。如果必须关闭 LAN 监听，可通过 SSH 转发远程回环
+  端口，并用 `connectLocal` 连接转发端口。
+- 证书为自签；客户端可用 mDNS TXT 指纹固定，但 Token 只以派生 HMAC 证明的形式出现，
+  从不写入 mDNS。iOS 上 `discoverServers` 使用 Go 原始组播，需要
+  `com.apple.developer.networking.multicast` entitlement；更推荐原生 Bonjour 浏览后调用
+  `connectEndpoint`。轮换 TLS 身份后需要重新发现。
+- iOS 需要 `NSLocalNetworkUsageDescription` 和本地网络用户授权；沙盒化 macOS App 需要网络权限。
 - 访问 Token 可以读写 `workspaceRoot` 内的文件，并通过 `terminal`、`task`、`lsp` 执行
   命令、语言服务器与安装器。这些进程通道不受工作区沙箱限制。请像 SSH 私钥一样保管
   Token；用 `foxeditor-agent token --rotate` 轮换，重启 Agent 并更新客户端。
-- Session 绑定单个 WebSocket。断线会结束监听、LSP、终端与任务会话；请重新连接并重建。
-  SDK 不会自动重连。
+- Session 会自动重连，并在 `session_resume_seconds`（默认 300）内重新接入终端、LSP、任务
+  与文件监听会话。服务端主动关闭（Token 轮换或 Agent 停止）不会重连，会调用 `onClosed`。
+  传输断开时本机端口转发会被关闭，重连后需重新打开。逻辑会话不会在 Agent 重启后保留。
 
 ## API 指南
 
@@ -367,7 +374,7 @@ try session.sendTerminalText("term-1", text: "git status\n")
 
 - [发现与 TLS](client.zh-CN.md#发现与-tls)
 - [Session API](client.zh-CN.md#session-api) — 文件系统、LSP、安装器、终端、
-  任务与原始请求
+  任务与端口转发
 - [事件](client.zh-CN.md#事件)
 - [错误处理](client.zh-CN.md#错误处理)
 - [平台注意事项](client.zh-CN.md#平台注意事项)
@@ -415,10 +422,11 @@ make client         # 重新构建 dist/FoxEditorAgent.xcframework
 - **iOS 或沙盒化 macOS App 的局域网连接失败**：添加
   `NSLocalNetworkUsageDescription`，沙盒化 macOS App 还需要
   `com.apple.security.network.client` entitlement。
-- **无法发现远程 Agent**：确认 Agent 位于同一网络、UDP 58920 已放行，且 Wi-Fi 客户端
-  隔离未开启；发现不可用时，用 `connectEndpoint` 指定局域网地址、端口与受信任指纹。
-- **TLS 指纹不匹配或远程连接失败**：Agent 的 TLS 身份可能已轮换，或者地址、端口不正
-  确。请重新发现 Agent，或先通过带外方式确认指纹后再重试。
+- **无法发现远程 Agent**：确认 Agent 位于同一网络、mDNS 的 UDP 5353 与实际 QUIC UDP 端口
+  已放行，且 Wi-Fi 客户端隔离未开启；发现不可用时，用 `connectEndpoint` 指定局域网地址、
+  端口与受信任指纹。
+- **TLS 指纹不匹配或远程连接失败**：Agent 的身份可能已轮换，或者地址、端口不正确。
+  请重新发现 Agent，或先通过带外方式确认指纹后再重试。
 - **打开远程文件时返回 `outside_workspace`**：请求解析到了所选 `workspaceRoot` 之外。
   请直接把目标项目目录作为工作区根目录，而不是从父目录逐级进入。
 - **package 更新没有被采用**：在 Xcode 中选择

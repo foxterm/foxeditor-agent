@@ -29,7 +29,7 @@ func TestLoadCreatesSecureDefaultConfig(t *testing.T) {
 	if cfg.Host != DefaultHost || cfg.Port != DefaultPort {
 		t.Fatalf("invalid default address: %s:%d", cfg.Host, cfg.Port)
 	}
-	if !cfg.LAN.Enabled || cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != DefaultLANPort || !cfg.LAN.DiscoveryEnabled || cfg.LAN.DiscoveryPort != DefaultDiscoveryPort {
+	if !cfg.LAN.Enabled || cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != DefaultLANPort || !cfg.MDNS.Enabled {
 		t.Fatalf("invalid default LAN config: %+v", cfg.LAN)
 	}
 	if !cfg.EnableFS || !cfg.EnableLSP || !cfg.EnableTerminal || !cfg.EnableTask || !cfg.EnableInstaller {
@@ -101,7 +101,7 @@ func TestPartialConfigMergesDefaults(t *testing.T) {
 	if cfg.EnableFS || cfg.EnableTerminal {
 		t.Fatalf("explicitly disabled flags were overwritten: %+v", cfg)
 	}
-	if !cfg.LAN.Enabled || cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != DefaultLANPort || !cfg.LAN.DiscoveryEnabled || cfg.LAN.DiscoveryPort != DefaultDiscoveryPort {
+	if !cfg.LAN.Enabled || cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != DefaultLANPort || !cfg.MDNS.Enabled {
 		t.Fatalf("missing LAN settings should use defaults, got %+v", cfg.LAN)
 	}
 	if !cfg.EnableLSP || !cfg.EnableTask || !cfg.EnableInstaller {
@@ -157,8 +157,8 @@ func TestPartialLANConfigMergesDefaults(t *testing.T) {
 	if cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != 6002 {
 		t.Fatalf("LAN defaults or overrides are wrong: %+v", cfg.LAN)
 	}
-	if !cfg.LAN.DiscoveryEnabled || cfg.LAN.DiscoveryPort != DefaultDiscoveryPort {
-		t.Fatalf("discovery defaults are wrong: %+v", cfg.LAN)
+	if !cfg.MDNS.Enabled {
+		t.Fatalf("mDNS should be enabled by default: %+v", cfg.MDNS)
 	}
 }
 
@@ -277,7 +277,7 @@ func TestValidation(t *testing.T) {
 		Host:  "127.0.0.1",
 		Port:  58920,
 		Token: "fxe_ok",
-		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 58920, DiscoveryEnabled: true, DiscoveryPort: 58920},
+		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 58920},
 	}
 	if err := cfg.Validate(); err == nil {
 		t.Fatalf("LAN port equal to the loopback port should be rejected")
@@ -286,16 +286,16 @@ func TestValidation(t *testing.T) {
 		Host:  "127.0.0.1",
 		Port:  58920,
 		Token: "fxe_ok",
-		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 58921, DiscoveryEnabled: true, DiscoveryPort: 70000},
+		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 70000},
 	}
 	if err := cfg.Validate(); err == nil {
-		t.Fatalf("invalid discovery port should be rejected")
+		t.Fatalf("invalid LAN port should be rejected")
 	}
 	cfg = &Config{
 		Host:  "127.0.0.1",
 		Port:  58920,
 		Token: "fxe_ok",
-		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 58921, DiscoveryEnabled: true, DiscoveryPort: 58920},
+		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 0},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid LAN config should not fail: %v", err)

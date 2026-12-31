@@ -1,9 +1,9 @@
 package agent
 
 import (
-	"encoding/base64"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
@@ -98,59 +98,6 @@ type FSWatchResult struct {
 	Path string
 }
 
-type fsEntryWire struct {
-	Name         string `json:"name"`
-	Path         string `json:"path"`
-	RelativePath string `json:"relativePath"`
-	IsDir        bool   `json:"isDir"`
-	IsSymlink    bool   `json:"isSymlink"`
-	Size         int64  `json:"size"`
-	ModTime      string `json:"modTime"`
-	Mode         string `json:"mode"`
-}
-
-type fsListWire struct {
-	WorkspaceRoot string        `json:"workspaceRoot"`
-	Path          string        `json:"path"`
-	Entries       []fsEntryWire `json:"entries"`
-}
-
-type fsReadWire struct {
-	WorkspaceRoot string `json:"workspaceRoot"`
-	Path          string `json:"path"`
-	Encoding      string `json:"encoding"`
-	Content       string `json:"content"`
-	Size          int64  `json:"size"`
-	ModTime       string `json:"modTime"`
-	Mode          string `json:"mode"`
-}
-
-// fsReadBase64Wire uses []byte for Content so encoding/json performs the
-// Base64 decode while decoding the response, avoiding an intermediate string.
-type fsReadBase64Wire struct {
-	WorkspaceRoot string `json:"workspaceRoot"`
-	Path          string `json:"path"`
-	Encoding      string `json:"encoding"`
-	Content       []byte `json:"content"`
-	Size          int64  `json:"size"`
-	ModTime       string `json:"modTime"`
-	Mode          string `json:"mode"`
-}
-
-type fsWriteWire struct {
-	WorkspaceRoot string `json:"workspaceRoot"`
-	Path          string `json:"path"`
-	Encoding      string `json:"encoding"`
-	Size          int64  `json:"size"`
-	ModTime       string `json:"modTime"`
-}
-
-type fsWatchWire struct {
-	WatchID       string `json:"watchId"`
-	WorkspaceRoot string `json:"workspaceRoot"`
-	Path          string `json:"path"`
-}
-
 // ListFiles lists the direct children of a directory inside a workspace.
 //
 // An empty path is treated as the workspace root ".". The includeIgnored flag
@@ -161,16 +108,12 @@ func (s *Session) ListFiles(workspaceRoot, path string, includeIgnored bool) (*F
 	if strings.TrimSpace(path) == "" {
 		path = "."
 	}
-	requestPayload := struct {
-		Path           string `json:"path"`
-		IncludeIgnored bool   `json:"includeIgnored"`
-	}{Path: path, IncludeIgnored: includeIgnored}
-	var wire fsListWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.FSListResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelFS,
 		Action:        "list",
 		WorkspaceRoot: workspaceRoot,
-		payload:       requestPayload,
+		payload:       &protocol.FSRequest{Path: path, IncludeIgnored: includeIgnored},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -187,7 +130,7 @@ func (s *Session) ListFiles(workspaceRoot, path string, includeIgnored bool) (*F
 			IsDir:        entry.IsDir,
 			IsSymlink:    entry.IsSymlink,
 			Size:         int(entry.Size),
-			ModTime:      entry.ModTime,
+			ModTime:      entry.ModTime.UTC().Format(time.RFC3339Nano),
 			Mode:         entry.Mode,
 		}
 	}
@@ -197,100 +140,51 @@ func (s *Session) ListFiles(workspaceRoot, path string, includeIgnored bool) (*F
 // ReadFile reads a file inside a workspace.
 //
 // An empty encoding defaults to utf8. Use "base64" for binary content or when
-// the file is not valid UTF-8; the returned Content is always decoded bytes.
+// the file is not valid UTF-8; the returned Content is always raw bytes.
 func (s *Session) ReadFile(workspaceRoot, path, encoding string) (*FSReadResult, error) {
 	encoding = strings.TrimSpace(encoding)
 	if encoding == "" {
 		encoding = "utf8"
 	}
-	options := &RequestOptions{
+	var wire protocol.FSReadResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelFS,
 		Action:        "read",
 		WorkspaceRoot: workspaceRoot,
-		payload: struct {
-			Path     string `json:"path"`
-			Encoding string `json:"encoding"`
-		}{Path: path, Encoding: encoding},
-	}
-	if isBase64ReadEncoding(encoding) {
-		var wire fsReadBase64Wire
-		if err := s.doRequestTyped(options, &wire); err != nil {
-			return nil, err
-		}
-		actualEncoding := strings.TrimSpace(wire.Encoding)
-		if actualEncoding == "" {
-			actualEncoding = encoding
-		}
-		return &FSReadResult{
-			WorkspaceRoot: wire.WorkspaceRoot,
-			Path:          wire.Path,
-			Encoding:      actualEncoding,
-			Content:       wire.Content,
-			Size:          int(wire.Size),
-			ModTime:       wire.ModTime,
-			Mode:          wire.Mode,
-		}, nil
-	}
-	var wire fsReadWire
-	if err := s.doRequestTyped(options, &wire); err != nil {
+		payload:       &protocol.FSRequest{Path: path, Encoding: encoding},
+	}, &wire); err != nil {
 		return nil, err
 	}
 	actualEncoding := strings.TrimSpace(wire.Encoding)
 	if actualEncoding == "" {
 		actualEncoding = encoding
 	}
-	var content []byte
-	switch strings.ToLower(actualEncoding) {
-	case "base64", "b64":
-		decoded, decodeErr := base64.StdEncoding.DecodeString(wire.Content)
-		if decodeErr != nil {
-			return nil, fmt.Errorf("failed to decode base64 file content: %w", decodeErr)
-		}
-		content = decoded
-	default:
-		content = []byte(wire.Content)
-	}
 	return &FSReadResult{
 		WorkspaceRoot: wire.WorkspaceRoot,
 		Path:          wire.Path,
 		Encoding:      actualEncoding,
-		Content:       content,
+		Content:       append([]byte(nil), wire.Content...),
 		Size:          int(wire.Size),
-		ModTime:       wire.ModTime,
+		ModTime:       wire.ModTime.UTC().Format(time.RFC3339Nano),
 		Mode:          wire.Mode,
 	}, nil
 }
 
-// isBase64ReadEncoding reports whether the agent normalizes the requested
-// encoding to base64.
-func isBase64ReadEncoding(encoding string) bool {
-	switch strings.ToLower(strings.TrimSpace(encoding)) {
-	case "base64", "b64":
-		return true
-	default:
-		return false
-	}
-}
-
 // WriteFile writes binary content to a file inside a workspace.
 //
-// Content is transported with Base64 so arbitrary bytes survive unchanged.
+// Content is transported as raw bytes so arbitrary data survives unchanged.
 // Missing parent directories are created by the agent. Existing file
 // permission bits are preserved; new files use 0644.
 func (s *Session) WriteFile(workspaceRoot, path string, content []byte) (*FSWriteResult, error) {
 	if content == nil {
 		content = []byte{}
 	}
-	var wire fsWriteWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.FSWriteResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelFS,
 		Action:        "write",
 		WorkspaceRoot: workspaceRoot,
-		payload: struct {
-			Path     string `json:"path"`
-			Content  []byte `json:"content"`
-			Encoding string `json:"encoding"`
-		}{Path: path, Content: content, Encoding: "base64"},
+		payload:       &protocol.FSRequest{Path: path, Content: content, Encoding: "base64"},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -299,7 +193,7 @@ func (s *Session) WriteFile(workspaceRoot, path string, content []byte) (*FSWrit
 		Path:          wire.Path,
 		Encoding:      wire.Encoding,
 		Size:          int(wire.Size),
-		ModTime:       wire.ModTime,
+		ModTime:       wire.ModTime.UTC().Format(time.RFC3339Nano),
 	}, nil
 }
 
@@ -309,17 +203,12 @@ func (s *Session) WriteTextFile(workspaceRoot, path, content string) (*FSWriteRe
 	if !utf8.ValidString(content) {
 		return nil, fmt.Errorf("content is not valid UTF-8; use WriteFile for binary data")
 	}
-	requestPayload := struct {
-		Path     string `json:"path"`
-		Content  string `json:"content"`
-		Encoding string `json:"encoding"`
-	}{Path: path, Content: content, Encoding: "utf8"}
-	var wire fsWriteWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.FSWriteResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelFS,
 		Action:        "write",
 		WorkspaceRoot: workspaceRoot,
-		payload:       requestPayload,
+		payload:       &protocol.FSRequest{Path: path, Content: []byte(content), Encoding: "utf8"},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -328,48 +217,39 @@ func (s *Session) WriteTextFile(workspaceRoot, path, content string) (*FSWriteRe
 		Path:          wire.Path,
 		Encoding:      wire.Encoding,
 		Size:          int(wire.Size),
-		ModTime:       wire.ModTime,
+		ModTime:       wire.ModTime.UTC().Format(time.RFC3339Nano),
 	}, nil
 }
 
 // Mkdir creates a directory and any missing parents inside a workspace.
 func (s *Session) Mkdir(workspaceRoot, path string) error {
-	return s.doRequestTyped(&RequestOptions{
+	return s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelFS,
 		Action:        "mkdir",
 		WorkspaceRoot: workspaceRoot,
-		payload: struct {
-			Path string `json:"path"`
-		}{Path: path},
+		payload:       &protocol.FSRequest{Path: path},
 	}, nil)
 }
 
 // Rename renames or moves a path inside a workspace. Directories are never
 // overwritten even when overwrite is true.
 func (s *Session) Rename(workspaceRoot, from, to string, overwrite bool) error {
-	return s.doRequestTyped(&RequestOptions{
+	return s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelFS,
 		Action:        "rename",
 		WorkspaceRoot: workspaceRoot,
-		payload: struct {
-			From      string `json:"from"`
-			To        string `json:"to"`
-			Overwrite bool   `json:"overwrite"`
-		}{From: from, To: to, Overwrite: overwrite},
+		payload:       &protocol.FSRequest{From: from, To: to, Overwrite: overwrite},
 	}, nil)
 }
 
 // Delete deletes a file, symlink or directory inside a workspace. The
 // workspace root itself cannot be deleted; directories require recursive=true.
 func (s *Session) Delete(workspaceRoot, path string, recursive bool) error {
-	return s.doRequestTyped(&RequestOptions{
+	return s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelFS,
 		Action:        "delete",
 		WorkspaceRoot: workspaceRoot,
-		payload: struct {
-			Path      string `json:"path"`
-			Recursive bool   `json:"recursive"`
-		}{Path: path, Recursive: recursive},
+		payload:       &protocol.FSRequest{Path: path, Recursive: recursive},
 	}, nil)
 }
 
@@ -382,16 +262,12 @@ func (s *Session) Watch(workspaceRoot, path, watchID string) (*FSWatchResult, er
 	if strings.TrimSpace(path) == "" {
 		path = "."
 	}
-	requestPayload := struct {
-		Path string `json:"path"`
-		ID   string `json:"id,omitempty"`
-	}{Path: path, ID: watchID}
-	var wire fsWatchWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.FSWatchResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelFS,
 		Action:        "watch",
 		WorkspaceRoot: workspaceRoot,
-		payload:       requestPayload,
+		payload:       &protocol.FSRequest{Path: path, ID: watchID},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -407,11 +283,9 @@ func (s *Session) Unwatch(watchID string) error {
 	if strings.TrimSpace(watchID) == "" {
 		return fmt.Errorf("watch id must not be empty")
 	}
-	return s.doRequestTyped(&RequestOptions{
+	return s.doRequestTyped(&requestOptions{
 		Channel: protocol.ChannelFS,
 		Action:  "unwatch",
-		payload: struct {
-			ID string `json:"id"`
-		}{ID: watchID},
+		payload: &protocol.FSRequest{ID: watchID},
 	}, nil)
 }

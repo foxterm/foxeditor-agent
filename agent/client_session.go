@@ -1,37 +1,32 @@
 package agent
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/quic-go/quic-go"
+	"github.com/tinylib/msgp/msgp"
 
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor-agent/internal/transport"
 )
 
 // This file intentionally sorts before the other files containing Session
 // methods. gobind recreates the per-type documentation map when it encounters
 // a type declaration, so keeping the Session declaration in an early-sorting
-// file preserves the doc comments of methods declared in later files. Keep the
-// Session type declaration here (or in a file that sorts before every Session
-// method file) when moving or adding code.
+// file preserves the doc comments of methods declared in later files. Keep
+// the Session type declaration here (or in a file that sorts before every
+// Session method file) when moving or adding code.
 
-const (
-	// maxWSMessageBytes mirrors the agent's maximum WebSocket message size.
-	maxWSMessageBytes = 160 << 20
-	// writeDeadline bounds a single request write so a stalled peer cannot
-	// block a caller forever.
-	writeDeadline = 30 * time.Second
-)
-
-// wireEnvelope is the shared JSON envelope used in both directions.
+// wireEnvelope is the decoded view of a message used by the typed API. The
+// outer transport frame is msgp; channel payloads are msgp-encoded typed
+// structures, except for raw LSP JSON-RPC message payloads.
 type wireEnvelope struct {
 	ID            string          `json:"id,omitempty"`
 	Channel       string          `json:"channel"`
@@ -39,37 +34,12 @@ type wireEnvelope struct {
 	SessionID     string          `json:"sessionId,omitempty"`
 	Language      string          `json:"language,omitempty"`
 	WorkspaceRoot string          `json:"workspaceRoot,omitempty"`
+	PayloadFormat uint8           `json:"-"`
+	Seq           uint64          `json:"-"`
+	OK            bool            `json:"-"`
+	ErrorCode     string          `json:"-"`
+	ErrorMessage  string          `json:"-"`
 	Payload       json.RawMessage `json:"payload"`
-}
-
-// requestEnvelope is the JSON shape of outgoing requests. Payload is either a
-// typed value for the generated Session methods or a json.RawMessage for raw
-// requests, letting json.Marshal write the payload directly into the message.
-type requestEnvelope struct {
-	ID            string `json:"id,omitempty"`
-	Channel       string `json:"channel"`
-	Action        string `json:"action"`
-	SessionID     string `json:"sessionId,omitempty"`
-	Language      string `json:"language,omitempty"`
-	WorkspaceRoot string `json:"workspaceRoot,omitempty"`
-	Payload       any    `json:"payload"`
-}
-
-// wireErrorObject is the structured error object used by responses and error
-// events.
-type wireErrorObject struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
-// wireStatus is the status prefix shared by every response payload.
-type wireStatus struct {
-	OK    bool            `json:"ok"`
-	Error wireErrorObject `json:"error"`
-}
-
-type connectResult struct {
-	err error
 }
 
 type dispatchItem struct {
@@ -78,20 +48,19 @@ type dispatchItem struct {
 	reason string
 }
 
+var errTransportLost = errors.New("connection lost")
+
 const (
 	// eventQueueCompactThreshold is the number of consumed entries that triggers
-	// compaction of the live tail. Keeping it reasonably large avoids copying for
-	// small queues while bounding the wasted prefix.
+	// compaction of the live tail.
 	eventQueueCompactThreshold = 1024
 	// eventQueueIdleCapacity bounds the backing array retained by an empty queue.
-	// Larger arrays are released so a burst cannot pin memory for the lifetime of
-	// the session.
 	eventQueueIdleCapacity = 1024
 )
 
 // eventQueue is an unbounded, ordered queue of events and close notifications.
-// It lets the WebSocket read loop proceed even when the application handler is
-// slow, preventing a callback that calls a synchronous Session method from
+// It lets stream readers proceed even when the application handler is slow,
+// preventing a callback that calls a synchronous Session method from
 // deadlocking the response reader.
 type eventQueue struct {
 	mu      sync.Mutex
@@ -116,7 +85,6 @@ func (q *eventQueue) push(item dispatchItem) {
 	q.mu.Unlock()
 }
 
-// finish stops accepting new items after draining the items already queued.
 func (q *eventQueue) finish() {
 	q.mu.Lock()
 	q.stopped = true
@@ -124,8 +92,6 @@ func (q *eventQueue) finish() {
 	q.mu.Unlock()
 }
 
-// stop drops queued items and stops the dispatcher. It is used for explicit
-// client-side Close, where no further callbacks should be delivered.
 func (q *eventQueue) stop() {
 	q.mu.Lock()
 	q.items = nil
@@ -145,23 +111,16 @@ func (q *eventQueue) pop() (dispatchItem, bool) {
 		return dispatchItem{}, false
 	}
 	item := q.items[q.head]
-	// Clear the consumed slot so the garbage collector can reclaim the event
-	// while the queue still owns its backing array.
 	q.items[q.head] = dispatchItem{}
 	q.head++
 	switch {
 	case q.head == len(q.items):
-		// Reuse the existing capacity instead of losing it with a reslice. This
-		// avoids a backing-array allocation for every event when the queue
-		// regularly becomes empty.
 		q.items = q.items[:0]
 		q.head = 0
 		if cap(q.items) > eventQueueIdleCapacity {
 			q.items = nil
 		}
 	case q.head >= eventQueueCompactThreshold && q.head*2 >= len(q.items):
-		// Compact when most of the backing array is consumed. Clear the tail
-		// after the overlapping copy so no stale event references remain.
 		remaining := len(q.items) - q.head
 		copy(q.items, q.items[q.head:])
 		for index := remaining; index < len(q.items); index++ {
@@ -173,143 +132,101 @@ func (q *eventQueue) pop() (dispatchItem, bool) {
 	return item, true
 }
 
-// Session is an authenticated WebSocket connection to one agent.
+// sessionConnection is one transport incarnation of a logical Session. A
+// reconnect swaps in a new sessionConnection while the Session object, events
+// and public handles stay alive.
+type sessionConnection struct {
+	qconn   *transport.Conn
+	control *transport.Stream
+	lost    chan struct{}
+	lostOne sync.Once
+}
+
+func newSessionConnection(qconn *transport.Conn) *sessionConnection {
+	return &sessionConnection{
+		qconn:   qconn,
+		control: qconn.Control(),
+		lost:    make(chan struct{}),
+	}
+}
+
+func (c *sessionConnection) markLost() {
+	if c == nil {
+		return
+	}
+	c.lostOne.Do(func() { close(c.lost) })
+}
+
+// Session is an authenticated QUIC connection to one agent.
 //
-// A Session is single-use and is created by Client.Connect. Call Close when the
-// connection is no longer needed. Server-initiated events are delivered to the
-// EventHandler supplied to Connect; the initial system/ready event is consumed
-// by Connect and exposed through Host.
+// A Session is created by Client.Connect and remains the same logical handle
+// across automatic transport reconnects; terminal, LSP, task, watch and
+// installer sessions are reattached and buffered events are replayed. Call
+// Close when the session is no longer needed. Server-initiated events are
+// delivered to the EventHandler supplied to Connect; the initial system/ready
+// event is consumed by Connect and exposed through Host.
 //
 // Methods are safe for concurrent calls. Callbacks run on a separate goroutine
 // and are serialized in arrival order.
 type Session struct {
-	conn     *websocket.Conn
+	current        atomic.Pointer[sessionConnection]
+	dialMu         sync.RWMutex
+	dial           func() (*transport.Conn, error)
+	connectTimeout time.Duration
+	reconnectMu    sync.Mutex
+	reconnecting   bool
+
 	endpoint Server
+
+	seqMu    sync.Mutex
+	lastSeq  map[string]uint64
+	inputSeq map[string]uint64
 
 	handlerMu sync.RWMutex
 	handler   EventHandler
 
 	requestTimeoutMS atomic.Int64
 
-	writeMu sync.Mutex
-
 	pendingMu sync.Mutex
 	pending   map[string]chan wireEnvelope
+
+	streamsMu      sync.Mutex
+	sessionStreams map[string]*transport.Stream
+
+	forwardMu sync.Mutex
+	forwards  map[*Forward]struct{}
 
 	done      chan struct{}
 	doneOnce  sync.Once
 	reasonMu  sync.RWMutex
 	closeNote string
 
-	readDone        chan struct{}
-	connectResultCh chan connectResult
-	connectOnce     sync.Once
-	readyOnce       sync.Once
-
 	hostMu   sync.RWMutex
 	hostInfo *HostInfo
 
-	connected    atomic.Bool
-	userClosed   atomic.Bool
-	transportEnd sync.Once
+	connected  atomic.Bool
+	userClosed atomic.Bool
+
+	closeNotifyOnce sync.Once
 
 	queue          *eventQueue
 	dispatcherOnce sync.Once
 }
 
-func newSession(conn *websocket.Conn, endpoint Server, handler EventHandler) *Session {
-	if conn != nil {
-		conn.SetReadLimit(maxWSMessageBytes)
+func newSession(qconn *transport.Conn, endpoint Server, handler EventHandler) *Session {
+	session := &Session{
+		endpoint:       endpoint,
+		handler:        handler,
+		pending:        make(map[string]chan wireEnvelope),
+		sessionStreams: make(map[string]*transport.Stream),
+		forwards:       make(map[*Forward]struct{}),
+		done:           make(chan struct{}),
+		queue:          newEventQueue(),
+		lastSeq:        make(map[string]uint64),
+		inputSeq:       make(map[string]uint64),
 	}
-	return &Session{
-		conn:            conn,
-		endpoint:        endpoint,
-		handler:         handler,
-		pending:         make(map[string]chan wireEnvelope),
-		done:            make(chan struct{}),
-		readDone:        make(chan struct{}),
-		connectResultCh: make(chan connectResult, 1),
-		queue:           newEventQueue(),
-	}
-}
-
-func (s *Session) startReadLoop() {
-	if s == nil || s.conn == nil {
-		return
-	}
-	go s.readLoop()
-}
-
-func (s *Session) readLoop() {
-	defer close(s.readDone)
-	for {
-		_, data, err := s.conn.ReadMessage()
-		if err != nil {
-			s.handleReadFailure(err)
-			return
-		}
-		var env wireEnvelope
-		if err := json.Unmarshal(data, &env); err != nil {
-			s.handleReadFailure(fmt.Errorf("invalid message from agent: %w", err))
-			return
-		}
-		if env.ID != "" {
-			s.handleResponse(env)
-			continue
-		}
-		if s.handleReady(env) {
-			continue
-		}
-		s.handleEventEnvelope(env)
-	}
-}
-
-func (s *Session) handleReady(env wireEnvelope) bool {
-	if env.Channel != protocol.ChannelSystem || env.Action != protocol.ActionReady {
-		return false
-	}
-	consumed := false
-	s.readyOnce.Do(func() {
-		consumed = true
-		info, err := parseHostInfo(env.Payload)
-		if err != nil {
-			s.signalConnect(connectResult{err: fmt.Errorf("invalid system/ready event: %w", err)})
-			return
-		}
-		s.setHostInfo(info)
-		s.connected.Store(true)
-		s.signalConnect(connectResult{})
-	})
-	return consumed
-}
-
-func (s *Session) signalConnect(result connectResult) {
-	if s == nil || s.connectResultCh == nil {
-		return
-	}
-	s.connectOnce.Do(func() {
-		s.connectResultCh <- result
-	})
-}
-
-func (s *Session) waitReady(timeout time.Duration) error {
-	if s == nil || s.connectResultCh == nil {
-		return errors.New("session is not connected")
-	}
-	if timeout <= 0 {
-		timeout = defaultConnectTimeoutMilliseconds * time.Millisecond
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case result := <-s.connectResultCh:
-		if result.err != nil {
-			return result.err
-		}
-		return nil
-	case <-timer.C:
-		return errors.New("timed out waiting for the agent ready event")
-	}
+	session.current.Store(newSessionConnection(qconn))
+	return session
 }
 
 func (s *Session) startDispatcher() {
@@ -364,10 +281,67 @@ func (s *Session) handleEventEnvelope(env wireEnvelope) {
 	if s == nil || s.userClosed.Load() {
 		return
 	}
+	if env.SessionID != "" && env.Seq > 0 {
+		s.seqMu.Lock()
+		if env.Seq <= s.lastSeq[env.SessionID] {
+			s.seqMu.Unlock()
+			return
+		}
+		s.lastSeq[env.SessionID] = env.Seq
+		s.seqMu.Unlock()
+	}
 	if s.currentHandler() == nil {
 		return
 	}
 	s.queue.push(dispatchItem{event: buildEvent(env)})
+}
+
+func (s *Session) lastEventSeq(sessionID string) uint64 {
+	if s == nil {
+		return 0
+	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	return s.lastSeq[sessionID]
+}
+
+func (s *Session) nextInputSeq(sessionID string) uint64 {
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	if s.inputSeq == nil {
+		s.inputSeq = make(map[string]uint64)
+	}
+	s.inputSeq[sessionID]++
+	return s.inputSeq[sessionID]
+}
+
+func (s *Session) isReconnecting() bool {
+	s.reconnectMu.Lock()
+	defer s.reconnectMu.Unlock()
+	return s.reconnecting
+}
+
+// waitForReconnect blocks until the reconnect loop finished reattaching
+// sessions, the session closes, or the wait times out.
+func (s *Session) waitForReconnect() error {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		select {
+		case <-s.done:
+			return s.connectionError()
+		default:
+		}
+		s.reconnectMu.Lock()
+		reconnecting := s.reconnecting
+		s.reconnectMu.Unlock()
+		if !reconnecting && s.connected.Load() {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for reconnect")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func (s *Session) handleResponse(env wireEnvelope) {
@@ -386,45 +360,178 @@ func (s *Session) handleResponse(env wireEnvelope) {
 	}
 }
 
-func (s *Session) handleReadFailure(err error) {
-	if s == nil {
+func (s *Session) handleTransportLoss(state *sessionConnection, err error) {
+	if s == nil || state == nil || s.userClosed.Load() {
 		return
 	}
-	reason := connectionFailureReason(err)
-	s.finishConnection(reason)
-	if s.conn != nil {
-		_ = s.conn.Close()
-	}
-	if !s.connected.Load() {
-		s.signalConnect(connectResult{err: fmt.Errorf("connection closed before ready: %w", err)})
-		s.queue.finish()
+	if s.current.Load() != state {
 		return
 	}
-	if s.userClosed.Load() {
-		s.queue.finish()
+	select {
+	case <-state.lost:
+		return
+	default:
+	}
+	var appErr *quic.ApplicationError
+	if errors.As(err, &appErr) {
+		// The server closed this connection deliberately (shutdown, token
+		// rotation or a protocol failure), so do not reconnect.
+		s.finishUnexpectedLoss(state, err)
 		return
 	}
-	if s.currentHandler() != nil {
-		s.queue.push(dispatchItem{closed: true, reason: reason})
-	}
-	s.queue.finish()
+	state.markLost()
+	_ = state.qconn.Close()
+	s.connected.Store(false)
+	s.closeForwards()
+	s.startReconnect()
 }
 
-func connectionFailureReason(err error) string {
-	var closeErr *websocket.CloseError
-	if errors.As(err, &closeErr) {
-		if closeErr.Text != "" {
-			return fmt.Sprintf("connection closed by agent (code %d: %s)", closeErr.Code, closeErr.Text)
+// finishUnexpectedLoss ends the Session and delivers OnClosed exactly once.
+func (s *Session) finishUnexpectedLoss(state *sessionConnection, err error) {
+	s.closeNotifyOnce.Do(func() {
+		reason := "connection closed"
+		if err != nil {
+			reason = "connection closed: " + err.Error()
 		}
-		return fmt.Sprintf("connection closed by agent (code %d)", closeErr.Code)
+		if state != nil {
+			state.markLost()
+			_ = state.qconn.Close()
+		}
+		s.connected.Store(false)
+		s.finishConnection(reason)
+		if s.userClosed.Load() {
+			s.queue.finish()
+			return
+		}
+		if s.currentHandler() != nil {
+			s.queue.push(dispatchItem{closed: true, reason: reason})
+		}
+		s.queue.finish()
+	})
+}
+
+// startReconnect launches one background reconnect loop. Multiple readers may
+// observe the same transport failure; only the first starts the loop.
+func (s *Session) setDial(dial func() (*transport.Conn, error)) {
+	s.dialMu.Lock()
+	s.dial = dial
+	s.dialMu.Unlock()
+}
+
+func (s *Session) currentDial() func() (*transport.Conn, error) {
+	s.dialMu.RLock()
+	defer s.dialMu.RUnlock()
+	return s.dial
+}
+
+func (s *Session) startReconnect() {
+	if s == nil || s.currentDial() == nil {
+		return
 	}
-	if errors.Is(err, io.EOF) {
-		return "connection closed by agent"
+	s.reconnectMu.Lock()
+	if s.reconnecting || s.userClosed.Load() {
+		s.reconnectMu.Unlock()
+		return
 	}
-	if err == nil {
-		return "connection closed"
+	s.reconnecting = true
+	s.reconnectMu.Unlock()
+	go s.reconnectLoop()
+}
+
+func (s *Session) reconnectLoop() {
+	delay := 100 * time.Millisecond
+	for {
+		if s.userClosed.Load() {
+			s.finishReconnect()
+			return
+		}
+		dial := s.currentDial()
+		if dial == nil {
+			s.finishReconnect()
+			return
+		}
+		qconn, err := dial()
+		if err == nil {
+			state := newSessionConnection(qconn)
+			readyErr := s.prepareControlReady(state.control, s.connectTimeout)
+			if readyErr == nil {
+				if s.userClosed.Load() {
+					_ = qconn.Close()
+					s.finishReconnect()
+					return
+				}
+				old := s.current.Swap(state)
+				if old != nil {
+					old.markLost()
+					_ = old.qconn.Close()
+				}
+				s.startConnectionWatcher(state)
+				s.startControlReader(state)
+				s.connected.Store(true)
+				s.resumeSessions(state)
+				s.finishReconnect()
+				return
+			}
+			_ = qconn.Close()
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-s.done:
+			timer.Stop()
+			s.finishReconnect()
+			return
+		case <-timer.C:
+		}
+		if delay < 5*time.Second {
+			delay *= 2
+			if delay > 5*time.Second {
+				delay = 5 * time.Second
+			}
+		}
 	}
-	return "connection lost: " + err.Error()
+}
+
+func (s *Session) finishReconnect() {
+	s.reconnectMu.Lock()
+	s.reconnecting = false
+	s.reconnectMu.Unlock()
+}
+
+// resumeSessions reattaches every logical session this Session knows about on
+// the newly established transport and replays events after the last sequence
+// number received for each one.
+func (s *Session) resumeSessions(state *sessionConnection) {
+	s.streamsMu.Lock()
+	ids := make([]string, 0, len(s.sessionStreams))
+	for id := range s.sessionStreams {
+		ids = append(ids, id)
+	}
+	// Old streams belong to the lost transport.
+	s.sessionStreams = make(map[string]*transport.Stream)
+	s.streamsMu.Unlock()
+	for _, id := range ids {
+		stream, err := s.openStream(state)
+		if err != nil {
+			continue
+		}
+		if err := s.registerSessionStream(id, stream); err != nil {
+			stream.CancelRead(0)
+			stream.CancelWrite(0)
+			continue
+		}
+		var result protocol.SessionResumeResult
+		if err := s.doRequestTyped(&requestOptions{
+			Channel:             protocol.ChannelSystem,
+			Action:              "resume",
+			SessionID:           id,
+			payload:             &protocol.SessionResumeRequest{SessionID: id, LastSeq: s.lastEventSeq(id)},
+			bypassReconnectWait: true,
+		}, &result); err != nil || !result.Accepted {
+			s.removeSessionStream(id, stream)
+			stream.CancelRead(0)
+			stream.CancelWrite(0)
+		}
+	}
 }
 
 func (s *Session) finishConnection(reason string) {
@@ -452,32 +559,22 @@ func (s *Session) connectionError() error {
 	return errors.New(reason)
 }
 
-func (s *Session) closeTransport() {
-	if s == nil || s.conn == nil {
-		return
-	}
-	s.transportEnd.Do(func() {
-		_ = s.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
-		_ = s.conn.Close()
-	})
-}
-
 // Close closes the connection and releases the event handler.
 //
 // Close is idempotent and safe to call from inside an EventHandler callback.
 // It does not wait for the callback dispatcher, so an in-progress callback may
 // return after Close finishes. OnClosed is not invoked for an explicit Close.
-// Queued events that have not yet been delivered are discarded.
 func (s *Session) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.userClosed.Store(true)
 	s.finishConnection("closed by client")
-	s.closeTransport()
-	if s.readDone != nil {
-		<-s.readDone
+	if state := s.current.Load(); state != nil {
+		state.markLost()
+		_ = state.qconn.Close()
 	}
+	s.closeForwards()
 	if s.queue != nil {
 		s.queue.stop()
 	}
@@ -485,8 +582,9 @@ func (s *Session) Close() error {
 	return nil
 }
 
-// IsClosed reports whether the session connection has ended, either because
-// Close was called or because the server closed the connection.
+// IsClosed reports whether the session has ended because Close was called, the
+// server closed the connection deliberately, or the connection could not be
+// recovered. It stays false during an automatic reconnect.
 func (s *Session) IsClosed() bool {
 	if s == nil || s.done == nil {
 		return true
@@ -500,13 +598,7 @@ func (s *Session) IsClosed() bool {
 }
 
 // SetRequestTimeoutMilliseconds configures the maximum time a request waits for
-// its response. A value of zero (the default) means no timeout: the request
-// waits until the response arrives or the connection closes.
-//
-// A timed-out request is removed locally, but the agent may still finish the
-// operation and send a late response, which is ignored. Installer operations
-// can take several minutes, so keeping the default or using a generous timeout
-// is recommended.
+// its response. A value of zero (the default) means no timeout.
 func (s *Session) SetRequestTimeoutMilliseconds(milliseconds int) {
 	if s == nil {
 		return
@@ -530,15 +622,16 @@ func (s *Session) requestTimeout() time.Duration {
 
 // Server returns a copy of the endpoint used by this session.
 func (s *Session) Server() *Server {
-	if s == nil || s.conn == nil {
+	if s == nil || s.endpoint.Address == "" {
 		return nil
 	}
 	copied := s.endpoint
 	return &copied
 }
 
-// Host returns the host information received in the initial system/ready event.
-// It returns nil before the connection is ready or after a failed connect.
+// Host returns the host information received in the initial system/ready
+// event. It returns nil before the connection is ready or after a failed
+// connect.
 func (s *Session) Host() *HostInfo {
 	if s == nil {
 		return nil
@@ -557,31 +650,7 @@ func (s *Session) setHostInfo(info *HostInfo) {
 	s.hostMu.Unlock()
 }
 
-// Request sends an arbitrary envelope and returns the raw protocol response.
-//
-// The returned error reports only transport and connection problems. A
-// protocol-level failure is reported through Response.OK, Response.ErrorCode
-// and Response.ErrorMessage; this method returns nil error alongside that
-// response so mobile callers can inspect stable error codes.
-//
-// Use the typed Session methods for the standard operations.
-func (s *Session) Request(options *RequestOptions) (*Response, error) {
-	return s.doRequest(options)
-}
-
-// doRequest sends a request and materializes the public Response. It is used
-// by Request and the modeless methods that expose raw protocol errors.
-func (s *Session) doRequest(options *RequestOptions) (*Response, error) {
-	envelope, err := s.sendRequest(options)
-	if err != nil {
-		return nil, err
-	}
-	return responseFromEnvelope(envelope), nil
-}
-
-// doRequestTyped sends a request and decodes the raw payload into dest. When
-// dest is nil the status is validated without decoding a result body.
-func (s *Session) doRequestTyped(options *RequestOptions, dest any) error {
+func (s *Session) doRequestTyped(options *requestOptions, dest any) error {
 	envelope, err := s.sendRequest(options)
 	if err != nil {
 		return err
@@ -589,14 +658,21 @@ func (s *Session) doRequestTyped(options *RequestOptions, dest any) error {
 	return decodeTypedResponse(envelope, dest)
 }
 
-// sendRequest validates options, encodes the request envelope and waits for
-// the correlated response envelope.
-func (s *Session) sendRequest(options *RequestOptions) (wireEnvelope, error) {
-	if s == nil || s.conn == nil || s.done == nil || s.pending == nil {
+func (s *Session) sendRequest(options *requestOptions) (wireEnvelope, error) {
+	if s == nil || s.done == nil || s.pending == nil {
 		return wireEnvelope{}, errors.New("session is not connected")
 	}
 	if options == nil {
 		return wireEnvelope{}, errors.New("request options must not be nil")
+	}
+	if !options.bypassReconnectWait && s.isReconnecting() {
+		if err := s.waitForReconnect(); err != nil {
+			return wireEnvelope{}, err
+		}
+	}
+	state := s.current.Load()
+	if state == nil {
+		return wireEnvelope{}, errors.New("session is not connected")
 	}
 	channel := strings.TrimSpace(options.Channel)
 	action := strings.TrimSpace(options.Action)
@@ -606,51 +682,67 @@ func (s *Session) sendRequest(options *RequestOptions) (wireEnvelope, error) {
 	if action == "" {
 		return wireEnvelope{}, errors.New("request action must not be empty")
 	}
-
-	var payload any
-	if options.payload != nil {
-		payload = options.payload
-	} else {
-		payloadJSON := strings.TrimSpace(options.PayloadJSON)
-		if payloadJSON == "" {
-			payloadJSON = "{}"
-		}
-		if !json.Valid([]byte(payloadJSON)) {
-			return wireEnvelope{}, errors.New("request payload is not valid JSON")
-		}
-		payload = json.RawMessage(payloadJSON)
+	payloadBytes, payloadFormat, err := requestPayloadBytes(options)
+	if err != nil {
+		return wireEnvelope{}, err
 	}
-
 	select {
 	case <-s.done:
 		return wireEnvelope{}, s.connectionError()
+	case <-state.lost:
+		return wireEnvelope{}, errTransportLost
 	default:
 	}
 
-	envelope := requestEnvelope{
-		ID:            protocol.NewID(),
-		Channel:       channel,
-		Action:        action,
-		SessionID:     options.SessionID,
-		Language:      options.Language,
-		WorkspaceRoot: options.WorkspaceRoot,
-		Payload:       payload,
+	sessionID := options.SessionID
+	creating := isSessionCreation(channel, action)
+	if creating && sessionID == "" {
+		sessionID = protocol.NewID()
 	}
-	data, err := json.Marshal(envelope)
-	if err != nil {
-		return wireEnvelope{}, fmt.Errorf("failed to encode request: %w", err)
+	var stream *transport.Stream
+	isSessionStream := false
+	openedSessionStream := false
+	if creating {
+		if sessionID != "" {
+			stream = s.sessionStream(sessionID)
+		}
+		if stream == nil {
+			stream, err = s.openStream(state)
+			if err != nil {
+				return wireEnvelope{}, err
+			}
+			if err := s.registerSessionStream(sessionID, stream); err != nil {
+				stream.CancelRead(0)
+				stream.CancelWrite(0)
+				return wireEnvelope{}, err
+			}
+			openedSessionStream = true
+		}
+		isSessionStream = true
+	} else if sessionID != "" {
+		if existing := s.sessionStream(sessionID); existing != nil {
+			stream = existing
+			isSessionStream = true
+		} else {
+			stream, err = s.openStream(state)
+			if err != nil {
+				return wireEnvelope{}, err
+			}
+		}
+	} else {
+		stream, err = s.openStream(state)
+		if err != nil {
+			return wireEnvelope{}, err
+		}
 	}
-	return s.writeRequest(envelope.ID, data)
-}
 
-// writeRequest registers the request id, writes the encoded message and waits
-// for the correlated response envelope or a timeout.
-func (s *Session) writeRequest(id string, data []byte) (wireEnvelope, error) {
+	id := protocol.NewID()
 	responseChannel := make(chan wireEnvelope, 1)
 	s.pendingMu.Lock()
 	select {
 	case <-s.done:
 		s.pendingMu.Unlock()
+		s.cleanupFailedRequest(stream, sessionID, openedSessionStream, isSessionStream)
 		return wireEnvelope{}, s.connectionError()
 	default:
 	}
@@ -662,15 +754,27 @@ func (s *Session) writeRequest(id string, data []byte) (wireEnvelope, error) {
 		s.pendingMu.Unlock()
 	}()
 
-	s.writeMu.Lock()
-	writeErr := s.conn.SetWriteDeadline(time.Now().Add(writeDeadline))
-	if writeErr == nil {
-		writeErr = s.conn.WriteMessage(websocket.TextMessage, data)
+	request := protocol.Message{
+		Type:          protocol.MessageTypeRequest,
+		ID:            id,
+		Channel:       channel,
+		Action:        action,
+		SessionID:     sessionID,
+		Language:      options.Language,
+		WorkspaceRoot: options.WorkspaceRoot,
+		PayloadFormat: payloadFormat,
+		Seq:           options.seq,
+		Payload:       payloadBytes,
 	}
-	s.writeMu.Unlock()
-	if writeErr != nil {
-		_ = s.conn.Close()
-		return wireEnvelope{}, fmt.Errorf("failed to send request: %w", writeErr)
+	if err := stream.WriteMessage(&request); err != nil {
+		s.cleanupFailedRequest(stream, sessionID, openedSessionStream, isSessionStream)
+		return wireEnvelope{}, fmt.Errorf("failed to send request: %w", err)
+	}
+	if !isSessionStream {
+		if err := stream.Close(); err != nil {
+			s.cleanupFailedRequest(stream, sessionID, false, false)
+			return wireEnvelope{}, fmt.Errorf("failed to finish request stream: %w", err)
+		}
 	}
 
 	timeout := s.requestTimeout()
@@ -681,116 +785,283 @@ func (s *Session) writeRequest(id string, data []byte) (wireEnvelope, error) {
 		timeoutChannel = timer.C
 		defer timer.Stop()
 	}
-
 	select {
 	case response := <-responseChannel:
+		if creating {
+			if !responseOK(response) {
+				s.cleanupFailedRequest(stream, sessionID, openedSessionStream, true)
+			}
+		}
 		return response, nil
 	case <-s.done:
+		s.cleanupFailedRequest(stream, sessionID, openedSessionStream, isSessionStream)
 		return wireEnvelope{}, s.connectionError()
+	case <-state.lost:
+		s.cleanupFailedRequest(stream, sessionID, openedSessionStream, isSessionStream)
+		return wireEnvelope{}, errTransportLost
 	case <-timeoutChannel:
+		s.cleanupFailedRequest(stream, sessionID, openedSessionStream, isSessionStream)
 		return wireEnvelope{}, fmt.Errorf("request timed out after %dms", timeout.Milliseconds())
 	}
 }
 
-// responseFromEnvelope converts a raw response envelope into the public
-// Response type used by Request. Typed methods bypass this conversion so they
-// do not copy the payload into Response.PayloadJSON.
-func responseFromEnvelope(env wireEnvelope) *Response {
-	response := &Response{
-		RequestID:   env.ID,
-		Channel:     env.Channel,
-		Action:      env.Action,
-		SessionID:   env.SessionID,
-		PayloadJSON: string(env.Payload),
+func requestPayloadBytes(options *requestOptions) ([]byte, uint8, error) {
+	if options.payload == nil {
+		return nil, protocol.PayloadFormatMsgp, errors.New("request payload is required")
 	}
-	if len(env.Payload) == 0 {
-		response.ErrorMessage = "the agent returned an empty response"
-		return response
+	if marshaler, ok := options.payload.(msgp.Marshaler); ok {
+		raw, err := marshaler.MarshalMsg(nil)
+		if err != nil {
+			return nil, protocol.PayloadFormatMsgp, fmt.Errorf("failed to encode request payload: %w", err)
+		}
+		return raw, protocol.PayloadFormatMsgp, nil
 	}
-	var status wireStatus
-	if err := json.Unmarshal(env.Payload, &status); err != nil {
-		response.ErrorMessage = "invalid response payload: " + err.Error()
-		return response
+	if raw, ok := options.payload.(json.RawMessage); ok {
+		if !json.Valid(raw) {
+			return nil, protocol.PayloadFormatJSON, errors.New("LSP message payload is not valid JSON")
+		}
+		return []byte(raw), protocol.PayloadFormatJSON, nil
 	}
-	response.OK = status.OK
-	response.ErrorCode = status.Error.Code
-	response.ErrorMessage = status.Error.Message
-	if !response.OK && response.ErrorMessage == "" {
-		response.ErrorMessage = "The agent returned an error."
-	}
-	return response
+	return nil, protocol.PayloadFormatMsgp, fmt.Errorf("request payload type %T does not support msgp", options.payload)
 }
 
-// decodeTypedResponse validates the status in a raw response payload and
-// decodes the payload into dest directly from the received bytes.
-func decodeTypedResponse(env wireEnvelope, dest any) error {
-	if len(env.Payload) == 0 {
-		return errors.New("the agent returned an empty response")
-	}
-	// The agent emits successful responses as a compact JSON object with the
-	// status first. When that known shape is present, decode straight into dest
-	// and let the typed decoder validate the whole payload; this avoids a second
-	// scan of large payloads for status. Any other shape (including error
-	// responses and responses with a different key order) uses the full fallback
-	// below.
-	if dest != nil && hasLeadingOKTrue(env.Payload) {
-		if err := json.Unmarshal(env.Payload, dest); err != nil {
-			return fmt.Errorf("failed to decode agent response: %w", err)
+func isSessionCreation(channel, action string) bool {
+	switch channel {
+	case protocol.ChannelTerminal:
+		switch action {
+		case "create", "open", "start":
+			return true
 		}
-		return nil
+	case protocol.ChannelLSP:
+		switch action {
+		case "start", "open", "spawn":
+			return true
+		}
+	case protocol.ChannelTask:
+		switch action {
+		case "run", "start", "exec":
+			return true
+		}
+	case protocol.ChannelFS:
+		return action == "watch"
+	case protocol.ChannelInstaller:
+		return action == "install"
 	}
-	var status wireStatus
-	if err := json.Unmarshal(env.Payload, &status); err != nil {
-		return errors.New("invalid response payload: " + err.Error())
+	return false
+}
+
+func (s *Session) openStream(state *sessionConnection) (*transport.Stream, error) {
+	if state == nil || state.qconn == nil {
+		return nil, errors.New("session is not connected")
 	}
-	if !status.OK {
-		message := status.Error.Message
+	stream, err := state.qconn.OpenStreamSync(state.qconn.Context())
+	if err != nil {
+		if state.qconn.Context().Err() != nil {
+			s.handleTransportLoss(state, err)
+		}
+		return nil, fmt.Errorf("open QUIC stream: %w", err)
+	}
+	go s.readStream(state, stream)
+	return stream, nil
+}
+
+func (s *Session) readStream(state *sessionConnection, stream *transport.Stream) {
+	for {
+		message, err := stream.ReadMessage()
+		if err != nil {
+			if state != nil && state.qconn != nil && state.qconn.Context().Err() != nil {
+				s.handleTransportLoss(state, err)
+			}
+			return
+		}
+		env := wireEnvelopeFromMessage(message)
+		switch message.Type {
+		case protocol.MessageTypeResponse:
+			s.handleResponse(env)
+		case protocol.MessageTypeEvent:
+			s.handleEventEnvelope(env)
+		}
+	}
+}
+
+func wireEnvelopeFromMessage(message *protocol.Message) wireEnvelope {
+	payload := message.Payload
+	if len(payload) == 0 {
+		payload = []byte("{}")
+	}
+	return wireEnvelope{
+		ID:            message.ID,
+		Channel:       message.Channel,
+		Action:        message.Action,
+		SessionID:     message.SessionID,
+		Language:      message.Language,
+		WorkspaceRoot: message.WorkspaceRoot,
+		PayloadFormat: message.PayloadFormat,
+		Seq:           message.Seq,
+		OK:            message.OK,
+		ErrorCode:     message.ErrorCode,
+		ErrorMessage:  message.ErrorMessage,
+		Payload:       json.RawMessage(payload),
+	}
+}
+
+func (s *Session) registerSessionStream(sessionID string, stream *transport.Stream) error {
+	if sessionID == "" {
+		return errors.New("session id must not be empty")
+	}
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	if existing, ok := s.sessionStreams[sessionID]; ok {
+		if existing == stream {
+			return nil
+		}
+		return fmt.Errorf("session %s already has a stream", sessionID)
+	}
+	s.sessionStreams[sessionID] = stream
+	return nil
+}
+
+func (s *Session) sessionStream(sessionID string) *transport.Stream {
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	return s.sessionStreams[sessionID]
+}
+
+func (s *Session) removeSessionStream(sessionID string, stream *transport.Stream) {
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	if existing, ok := s.sessionStreams[sessionID]; ok && existing == stream {
+		delete(s.sessionStreams, sessionID)
+	}
+	for id, existing := range s.sessionStreams {
+		if existing == stream {
+			delete(s.sessionStreams, id)
+		}
+	}
+}
+
+func responseOK(response wireEnvelope) bool {
+	return response.OK
+}
+
+func (s *Session) cleanupFailedRequest(stream *transport.Stream, sessionID string, removeSessionStream, isSessionStream bool) {
+	if stream == nil {
+		return
+	}
+	if removeSessionStream {
+		s.removeSessionStream(sessionID, stream)
+	}
+	if removeSessionStream || !isSessionStream {
+		stream.CancelWrite(0)
+		stream.CancelRead(0)
+	}
+}
+
+// prepareControlReady reads the initial system/ready event from the control
+// stream and records the host information. It is called by Client.Connect.
+func (s *Session) prepareControlReady(control *transport.Stream, timeout time.Duration) error {
+	if s == nil || control == nil {
+		return errors.New("session has no control stream")
+	}
+	if timeout <= 0 {
+		timeout = defaultConnectTimeoutMilliseconds * time.Millisecond
+	}
+	_ = control.SetReadDeadline(time.Now().Add(timeout))
+	message, err := control.ReadMessage()
+	_ = control.SetReadDeadline(time.Time{})
+	if err != nil {
+		return fmt.Errorf("read system ready: %w", err)
+	}
+	if message.Type != protocol.MessageTypeEvent ||
+		message.Channel != protocol.ChannelSystem ||
+		message.Action != protocol.ActionReady {
+		return fmt.Errorf("expected system/ready, got %s/%s", message.Channel, message.Action)
+	}
+	if message.PayloadFormat != protocol.PayloadFormatMsgp {
+		return errors.New("system ready payload is not msgp-encoded")
+	}
+	var typed protocol.HostInfo
+	if _, err := typed.UnmarshalMsg(message.Payload); err != nil {
+		return fmt.Errorf("invalid system ready payload: %w", err)
+	}
+	s.setHostInfo(hostInfoFromProtocol(typed))
+	s.connected.Store(true)
+	return nil
+}
+
+// startConnectionWatcher reports a QUIC connection loss so the session can
+// reconnect while preserving logical sessions.
+func (s *Session) startConnectionWatcher(state *sessionConnection) {
+	if s == nil || state == nil || state.qconn == nil {
+		return
+	}
+	go func() {
+		<-state.qconn.Context().Done()
+		if s.userClosed.Load() {
+			return
+		}
+		cause := context.Cause(state.qconn.Context())
+		if cause == nil {
+			cause = errors.New("connection closed")
+		}
+		s.handleTransportLoss(state, cause)
+	}()
+}
+
+// startControlReader consumes connection-level messages and any events that
+// are delivered on the control stream.
+func (s *Session) startControlReader(state *sessionConnection) {
+	if s == nil || state == nil || state.control == nil {
+		return
+	}
+	go func() {
+		for {
+			message, err := state.control.ReadMessage()
+			if err != nil {
+				if state.qconn != nil && state.qconn.Context().Err() != nil {
+					s.handleTransportLoss(state, err)
+				}
+				return
+			}
+			env := wireEnvelopeFromMessage(message)
+			switch message.Type {
+			case protocol.MessageTypeResponse:
+				s.handleResponse(env)
+			case protocol.MessageTypeEvent:
+				s.handleEventEnvelope(env)
+			}
+		}
+	}()
+}
+
+// decodeTypedResponse converts an error envelope into a ProtocolError and
+// decodes a successful msgp payload into dest.
+func decodeTypedResponse(env wireEnvelope, dest any) error {
+	if !env.OK {
+		message := env.ErrorMessage
 		if message == "" {
 			message = "The agent returned an error."
 		}
-		if status.Error.Code == "" {
+		if env.ErrorCode == "" {
 			return errors.New(message)
 		}
-		return &ProtocolError{Code: status.Error.Code, Message: message}
+		return &ProtocolError{Code: env.ErrorCode, Message: message}
 	}
 	if dest == nil {
 		return nil
 	}
-	if err := json.Unmarshal(env.Payload, dest); err != nil {
+	if env.PayloadFormat != protocol.PayloadFormatMsgp {
+		return errors.New("the agent returned a non-msgp response")
+	}
+	unmarshaler, ok := dest.(msgp.Unmarshaler)
+	if !ok {
+		return fmt.Errorf("response type %T does not support msgp", dest)
+	}
+	if len(env.Payload) == 0 {
+		return errors.New("the agent returned an empty response")
+	}
+	if _, err := unmarshaler.UnmarshalMsg(env.Payload); err != nil {
 		return fmt.Errorf("failed to decode agent response: %w", err)
 	}
 	return nil
-}
-
-// hasLeadingOKTrue reports whether a compact response begins with a true ok
-// field followed by a valid JSON value boundary.
-func hasLeadingOKTrue(payload []byte) bool {
-	const prefix = `{"ok":true`
-	if !bytes.HasPrefix(payload, []byte(prefix)) || len(payload) == len(prefix) {
-		return false
-	}
-	switch payload[len(prefix)] {
-	case ',', '}', ' ', '\t', '\r', '\n':
-		return true
-	default:
-		return false
-	}
-}
-
-// responseError converts a protocol-level failure into an error.
-func responseError(response *Response) error {
-	if response == nil {
-		return errors.New("the agent returned no response")
-	}
-	if response.OK {
-		return nil
-	}
-	message := response.ErrorMessage
-	if message == "" {
-		message = "The agent returned an error."
-	}
-	if response.ErrorCode == "" {
-		return errors.New(message)
-	}
-	return &ProtocolError{Code: response.ErrorCode, Message: message}
 }

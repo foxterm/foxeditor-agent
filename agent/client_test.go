@@ -2,11 +2,9 @@ package agent
 
 import (
 	"bytes"
-	"encoding/json"
+	"context"
 	"errors"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,11 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/tinylib/msgp/msgp"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
+	"github.com/foxterm/foxeditor-agent/internal/lan"
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
 	"github.com/foxterm/foxeditor-agent/internal/server"
+	"github.com/foxterm/foxeditor-agent/internal/transport"
 )
 
 const clientTestToken = "fxe_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -37,21 +37,42 @@ func clientTestConfig() *config.Config {
 		EnableTerminal:  true,
 		EnableTask:      true,
 		EnableInstaller: true,
+		EnableForward:   true,
 	}
 }
 
-// newClientTestServer starts the agent HTTP handler in an httptest server.
-func newClientTestServer(t *testing.T, configure func(*config.Config)) *httptest.Server {
+// testServer exposes a QUIC test server using the same URL field convention
+// as the old HTTP test helper, so existing port extraction keeps working.
+type testServer struct {
+	URL   string
+	Close func()
+}
+
+// newClientTestServer starts an agent QUIC server on a loopback port.
+func newClientTestServer(t *testing.T, configure func(*config.Config)) *testServer {
 	t.Helper()
 	cfg := clientTestConfig()
 	if configure != nil {
 		configure(cfg)
 	}
-	service, err := server.New(cfg, server.Options{Version: "test", LSPRoot: t.TempDir()})
+	cfg.Port = freeUDPPort(t)
+	cfg.LAN.Enabled = false
+	service, err := server.New(cfg, server.Options{Version: "test", LSPRoot: t.TempDir(), TLSDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
-	ts := httptest.NewServer(service.Handler())
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := service.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("server.Start: %v", err)
+	}
+	ts := &testServer{
+		URL: "http://" + service.LocalAddr().String(),
+		Close: func() {
+			cancel()
+			service.Stop()
+		},
+	}
 	t.Cleanup(ts.Close)
 	return ts
 }
@@ -89,7 +110,7 @@ func freeTCPPort(t *testing.T) int {
 }
 
 // freeUDPPort reserves and releases a loopback UDP port for discovery tests.
-func freeUDPPort(t *testing.T) int {
+func freeUDPPort(t testing.TB) int {
 	t.Helper()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
@@ -228,64 +249,95 @@ func requireAllFeatures(t *testing.T, features *FeatureSet) {
 	if features == nil {
 		t.Fatalf("feature set must not be nil")
 	}
-	if !features.System || !features.FS || !features.LSP || !features.Installer || !features.Terminal || !features.Task {
+	if !features.System || !features.FS || !features.LSP || !features.Installer || !features.Terminal || !features.Task || !features.Forward {
 		t.Fatalf("all feature channels should be enabled: %+v", features)
 	}
 }
 
-// startStubWebSocketServer starts a raw WebSocket endpoint for controlled
-// protocol tests.
-func startStubWebSocketServer(t *testing.T, serve func(*websocket.Conn)) *httptest.Server {
+// startStubQUICServer starts a real authenticated QUIC endpoint for
+// controlled protocol tests. The supplied function owns the connection and is
+// called after the token handshake completes.
+func startStubQUICServer(t *testing.T, serve func(*transport.Conn)) *testServer {
 	t.Helper()
-	upgrader := websocket.Upgrader{
-		CheckOrigin: func(*http.Request) bool { return true },
+	identity, err := lan.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatalf("create stub TLS identity: %v", err)
 	}
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+	listener, err := transport.Listen("127.0.0.1:0", transport.ServerOptions{
+		Token:     clientTestToken,
+		TLSConfig: identity.TLSConfig(),
+	})
+	if err != nil {
+		t.Fatalf("start stub QUIC listener: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		conn, err := listener.Accept(ctx)
 		if err != nil {
 			return
 		}
 		defer conn.Close()
 		serve(conn)
-	}))
+	}()
+	ts := &testServer{
+		URL: "http://" + listener.Addr().String(),
+		Close: func() {
+			cancel()
+			_ = listener.Close()
+		},
+	}
 	t.Cleanup(ts.Close)
 	return ts
 }
 
 // writeStubReady sends the initial system/ready event expected by Connect.
-func writeStubReady(conn *websocket.Conn) error {
-	payload, err := json.Marshal(map[string]any{
-		"ok":              true,
-		"authenticated":   true,
-		"agentVersion":    "stub",
-		"protocolVersion": protocol.ProtocolVersion,
-		"hostname":        "stub-host",
-		"os":              runtime.GOOS,
-		"arch":            runtime.GOARCH,
-		"pid":             1,
-		"startedAt":       time.Now().UTC().Format(time.RFC3339),
-		"uptimeSeconds":   0,
-		"features": map[string]bool{
+func writeStubReady(conn *transport.Conn) error {
+	info := protocol.HostInfo{
+		OK:              true,
+		Authenticated:   true,
+		AgentVersion:    "stub",
+		ProtocolVersion: protocol.ProtocolVersion,
+		Hostname:        "stub-host",
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		PID:             1,
+		StartedAt:       time.Now().UTC(),
+		UptimeSeconds:   0,
+		Features: map[string]bool{
 			protocol.ChannelSystem:    true,
 			protocol.ChannelFS:        true,
 			protocol.ChannelLSP:       true,
 			protocol.ChannelInstaller: true,
 			protocol.ChannelTerminal:  true,
 			protocol.ChannelTask:      true,
+			protocol.ChannelForward:   true,
 		},
-	})
+	}
+	payload, err := info.MarshalMsg(nil)
 	if err != nil {
 		return err
 	}
-	return conn.WriteJSON(wireEnvelope{
-		Channel: protocol.ChannelSystem,
-		Action:  protocol.ActionReady,
-		Payload: json.RawMessage(payload),
-	})
+	env := protocol.NewRawEnvelope(protocol.ChannelSystem, protocol.ActionReady, "", payload)
+	env.PayloadFormat = protocol.PayloadFormatMsgp
+	message := protocol.EventMessage(env)
+	return conn.Control().WriteMessage(&message)
+}
+
+// writeStubEvent writes a typed msgp server-initiated event on the control
+// stream. Tests use this only for controlled protocol behavior.
+func writeStubEvent(conn *transport.Conn, channel, action, sessionID string, payload msgp.Marshaler) error {
+	raw, err := payload.MarshalMsg(nil)
+	if err != nil {
+		return err
+	}
+	env := protocol.NewRawEnvelope(channel, action, sessionID, raw)
+	env.PayloadFormat = protocol.PayloadFormatMsgp
+	message := protocol.EventMessage(env)
+	return conn.Control().WriteMessage(&message)
 }
 
 // TestConnectLocalAndSystemChannel exercises loopback connection, host
-// metadata, the system channel and raw requests.
+// metadata, the system channel and typed requests.
 func TestConnectLocalAndSystemChannel(t *testing.T) {
 	ts := newClientTestServer(t, nil)
 	port := portFromURL(t, ts.URL)
@@ -346,37 +398,73 @@ func TestConnectLocalAndSystemChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Doctor: %v", err)
 	}
-	if !json.Valid([]byte(doctor.PayloadJSON)) || !strings.Contains(doctor.PayloadJSON, `"ok"`) {
-		t.Fatalf("doctor report is not valid JSON: %s", doctor.PayloadJSON)
+	if doctor.AgentVersion != "test" || doctor.Hostname == "" ||
+		doctor.OS != runtime.GOOS || doctor.Arch != runtime.GOARCH {
+		t.Fatalf("unexpected doctor report: %+v", doctor)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, doctor.GeneratedAt); err != nil {
+		t.Fatalf("doctor GeneratedAt is not RFC 3339: %q (%v)", doctor.GeneratedAt, err)
+	}
+	for i := 0; i < doctor.ToolCount(); i++ {
+		if tool := doctor.ToolAt(i); tool == nil || tool.Name == "" {
+			t.Fatalf("doctor tool %d is incomplete: %+v", i, tool)
+		}
 	}
 
-	response, err := session.Request(&RequestOptions{Channel: protocol.ChannelSystem, Action: "ping"})
+	response, err := session.sendRequest(&requestOptions{
+		Channel: protocol.ChannelSystem,
+		Action:  "ping",
+		payload: &protocol.SystemRequest{},
+	})
 	if err != nil {
-		t.Fatalf("raw ping request: %v", err)
+		t.Fatalf("typed ping request: %v", err)
 	}
-	if !response.OK || response.RequestID == "" || response.Channel != protocol.ChannelSystem || response.Action != "ping" {
-		t.Fatalf("unexpected raw response: %+v", response)
+	if !response.OK || response.ID == "" || response.Channel != protocol.ChannelSystem || response.Action != "ping" {
+		t.Fatalf("unexpected response envelope: %+v", response)
 	}
-	if response.PayloadJSON == "" {
-		t.Fatalf("raw response payload must not be empty")
+	if response.PayloadFormat != protocol.PayloadFormatMsgp {
+		t.Fatalf("response payload format = %d, want msgp", response.PayloadFormat)
 	}
 
-	response, err = session.Request(&RequestOptions{Channel: protocol.ChannelSystem, Action: "unsupported"})
+	response, err = session.sendRequest(&requestOptions{
+		Channel: protocol.ChannelSystem,
+		Action:  "unsupported",
+		payload: &protocol.SystemRequest{},
+	})
 	if err != nil {
 		t.Fatalf("protocol failures must not be transport errors: %v", err)
 	}
 	if response.OK || response.ErrorCode != protocol.CodeUnsupportedAction || response.ErrorMessage == "" {
 		t.Fatalf("unexpected protocol failure response: %+v", response)
 	}
+	var errorPayload protocol.ErrorResponse
+	if _, err := errorPayload.UnmarshalMsg(response.Payload); err != nil {
+		t.Fatalf("decode typed error payload: %v", err)
+	}
+	if errorPayload.Code != protocol.CodeUnsupportedAction || errorPayload.Message == "" {
+		t.Fatalf("unexpected typed error payload: %+v", errorPayload)
+	}
 
-	if _, err := session.Request(nil); err == nil {
+	response, err = session.sendRequest(&requestOptions{
+		Channel: "unknown",
+		Action:  "ping",
+		payload: &protocol.SystemRequest{},
+	})
+	if err != nil {
+		t.Fatalf("unknown channel transport error: %v", err)
+	}
+	if response.OK || response.ErrorCode != protocol.CodeUnsupportedChannel {
+		t.Fatalf("unexpected unknown-channel response: %+v", response)
+	}
+
+	if _, err := session.sendRequest(nil); err == nil {
 		t.Fatalf("nil request options must fail")
 	}
-	if _, err := session.Request(&RequestOptions{Channel: "", Action: "ping"}); err == nil {
+	if _, err := session.sendRequest(&requestOptions{Channel: "", Action: "ping", payload: &protocol.SystemRequest{}}); err == nil {
 		t.Fatalf("an empty channel must fail")
 	}
-	if _, err := session.Request(&RequestOptions{Channel: protocol.ChannelSystem, Action: "ping", PayloadJSON: "{invalid"}); err == nil {
-		t.Fatalf("invalid payload JSON must fail before sending")
+	if _, err := session.sendRequest(&requestOptions{Channel: protocol.ChannelSystem, Action: "ping"}); err == nil {
+		t.Fatalf("a missing typed payload must fail")
 	}
 
 	second, err := client.ConnectLocal(port, nil)
@@ -424,9 +512,6 @@ func TestConnectValidation(t *testing.T) {
 	requireProtocolError(t, err, protocol.CodeUnauthorized)
 
 	_, err = NewClient("").ConnectLocal(port, nil)
-	requireProtocolError(t, err, protocol.CodeUnauthorized)
-
-	_, err = NewClient("").DiscoverServers(0, 100)
 	requireProtocolError(t, err, protocol.CodeUnauthorized)
 }
 
@@ -989,15 +1074,11 @@ func TestInstallerListAndErrors(t *testing.T) {
 // TestRequestTimeout verifies that request timeouts are surfaced without
 // closing the session.
 func TestRequestTimeout(t *testing.T) {
-	ts := startStubWebSocketServer(t, func(conn *websocket.Conn) {
+	ts := startStubQUICServer(t, func(conn *transport.Conn) {
 		if err := writeStubReady(conn); err != nil {
 			return
 		}
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
-			}
-		}
+		<-conn.Context().Done()
 	})
 	handler := newClientTestHandler()
 	client := NewClient(clientTestToken)
@@ -1027,29 +1108,23 @@ func TestRequestTimeout(t *testing.T) {
 // TestUnexpectedCloseDeliversQueuedEventsThenOnClosed verifies event ordering
 // and the unexpected-close notification.
 func TestUnexpectedCloseDeliversQueuedEventsThenOnClosed(t *testing.T) {
-	ts := startStubWebSocketServer(t, func(conn *websocket.Conn) {
+	ts := startStubQUICServer(t, func(conn *transport.Conn) {
 		if err := writeStubReady(conn); err != nil {
 			return
 		}
-		_ = conn.WriteJSON(wireEnvelope{
-			Channel:   protocol.ChannelTerminal,
-			Action:    protocol.ActionOutput,
-			SessionID: "term-1",
-			Payload:   json.RawMessage(`{"ok":true,"data":"aGVsbG8=","encoding":"base64"}`),
-		})
-		_ = conn.WriteJSON(wireEnvelope{
-			Channel:   protocol.ChannelFS,
-			Action:    protocol.ActionChanged,
-			SessionID: "watch-1",
-			Payload: json.RawMessage(`{"ok":true,"watchId":"watch-1","path":"/tmp","time":"2026-01-01T00:00:00Z",` +
-				`"changes":[{"path":"/tmp/a","relativePath":"a","op":"create|write"}]}`),
-		})
+		_ = writeStubEvent(conn, protocol.ChannelTerminal, protocol.ActionOutput, "term-1",
+			&protocol.TerminalOutputEvent{OK: true, Data: []byte("hello"), Encoding: "binary"})
+		_ = writeStubEvent(conn, protocol.ChannelFS, protocol.ActionChanged, "watch-1",
+			&protocol.FSChangedEvent{
+				OK:            true,
+				WatchID:       "watch-1",
+				WorkspaceRoot: "/tmp",
+				Path:          "/tmp",
+				Changes:       []protocol.FSChange{{Path: "/tmp/a", RelativePath: "a", Op: "create|write"}},
+				Time:          time.Now().UTC(),
+			})
 		time.Sleep(25 * time.Millisecond)
-		_ = conn.WriteControl(
-			websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.CloseGoingAway, "stub shutdown"),
-			time.Now().Add(time.Second),
-		)
+		_ = conn.CloseWithError(0, "stub shutdown")
 		time.Sleep(25 * time.Millisecond)
 	})
 	handler := newClientTestHandler()
@@ -1112,7 +1187,7 @@ func TestUnexpectedCloseDeliversQueuedEventsThenOnClosed(t *testing.T) {
 // notification.
 func TestCloseFromEventHandler(t *testing.T) {
 	sendEvent := make(chan struct{}, 1)
-	ts := startStubWebSocketServer(t, func(conn *websocket.Conn) {
+	ts := startStubQUICServer(t, func(conn *transport.Conn) {
 		if err := writeStubReady(conn); err != nil {
 			return
 		}
@@ -1121,17 +1196,9 @@ func TestCloseFromEventHandler(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			return
 		}
-		_ = conn.WriteJSON(wireEnvelope{
-			Channel:   protocol.ChannelTerminal,
-			Action:    protocol.ActionOutput,
-			SessionID: "term-1",
-			Payload:   json.RawMessage(`{"ok":true,"data":"eA==","encoding":"base64"}`),
-		})
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
-			}
-		}
+		_ = writeStubEvent(conn, protocol.ChannelTerminal, protocol.ActionOutput, "term-1",
+			&protocol.TerminalOutputEvent{OK: true, Data: []byte("x"), Encoding: "binary"})
+		<-conn.Context().Done()
 	})
 
 	handler := newClientTestHandler()

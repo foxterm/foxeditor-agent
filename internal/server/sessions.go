@@ -1,0 +1,345 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/tinylib/msgp/msgp"
+
+	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor-agent/internal/transport"
+)
+
+const (
+	defaultSessionResumeSeconds = 300
+	// sessionEventLimit and sessionEventMaxBytes bound the per-session replay
+	// buffer. Older events are dropped first; reattachment reports the gap.
+	sessionEventLimit    = 1024
+	sessionEventMaxBytes = 4 << 20
+)
+
+// sessionState is the logical session that survives transport disconnects. PTY,
+// LSP, task and watch resources are owned by the server rather than by a QUIC
+// connection, and events are sequenced and buffered here for replay.
+type sessionState struct {
+	server *Server
+	id     string
+
+	mu           sync.Mutex
+	inputMu      sync.Mutex
+	lastInputSeq uint64
+	seq          uint64
+	events       []protocol.Message
+	bytes        int
+	conn         *connection
+	stream       *transport.Stream
+	detachedAt   time.Time
+	deleted      bool
+}
+
+func (s *Server) sessionTimeout() time.Duration {
+	seconds := s.cfg.SessionResumeSeconds
+	if seconds <= 0 {
+		seconds = defaultSessionResumeSeconds
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (s *Server) ensureSession(id string) *sessionState {
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	if existing := s.sessionStates[id]; existing != nil {
+		return existing
+	}
+	state := &sessionState{server: s, id: id}
+	s.sessionStates[id] = state
+	return state
+}
+
+func (s *Server) lookupSession(id string) *sessionState {
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	return s.sessionStates[id]
+}
+
+// attachSession binds a logical session to the stream on a connection. When
+// takeover is false an active binding on another connection or stream is
+// rejected. Resume uses takeover to move a session to a new connection.
+func (s *Server) attachSession(conn *connection, stream *transport.Stream, id string, takeover bool) (*sessionState, error) {
+	if id == "" {
+		return nil, fmt.Errorf("session id must not be empty")
+	}
+	if conn == nil || stream == nil {
+		return nil, fmt.Errorf("session stream must not be nil")
+	}
+	state := s.ensureSession(id)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.deleted {
+		return nil, fmt.Errorf("session %s no longer exists", id)
+	}
+	if !takeover && state.conn != nil && (state.conn != conn || state.stream != stream) {
+		return nil, fmt.Errorf("%w: %s", errSessionBound, id)
+	}
+	state.conn = conn
+	state.stream = stream
+	state.detachedAt = time.Time{}
+	return state, nil
+}
+
+// detachConnection removes every session binding held by this connection while
+// keeping the logical sessions and their resources alive for reattachment.
+func (s *Server) detachConnection(conn *connection) {
+	s.sessionsMu.Lock()
+	states := make([]*sessionState, 0, len(s.sessionStates))
+	for _, state := range s.sessionStates {
+		states = append(states, state)
+	}
+	s.sessionsMu.Unlock()
+	now := time.Now()
+	for _, state := range states {
+		state.mu.Lock()
+		if state.conn == conn {
+			state.conn = nil
+			state.stream = nil
+			state.detachedAt = now
+		}
+		state.mu.Unlock()
+	}
+}
+
+// sessionBinding reports the active connection and stream for a session, if any.
+func (s *Server) sessionBinding(id string) (*connection, *transport.Stream) {
+	state := s.lookupSession(id)
+	if state == nil {
+		return nil, nil
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.conn, state.stream
+}
+
+// publishSessionMessage assigns a monotonically increasing sequence number,
+// stores the event in the replay buffer, and delivers it to the attached stream
+// while holding the session lock to preserve ordering with reattachment replay.
+func (s *Server) publishSessionMessage(id string, message *protocol.Message) {
+	if id == "" || message == nil {
+		return
+	}
+	state := s.lookupSession(id)
+	if state == nil {
+		s.logger.Printf("dropping %s/%s event for unknown session %s", message.Channel, message.Action, id)
+		return
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.deleted {
+		return
+	}
+	state.seq++
+	message.Seq = state.seq
+	stored := *message
+	stored.Payload = append([]byte(nil), message.Payload...)
+	state.events = append(state.events, stored)
+	state.bytes += len(stored.Payload)
+	state.trimLocked()
+	if state.conn != nil && state.stream != nil {
+		if err := state.stream.WriteMessage(message); err != nil {
+			s.logger.Printf("failed to write %s/%s event for session %s: %v", message.Channel, message.Action, id, err)
+		}
+	}
+}
+
+func (state *sessionState) trimLocked() {
+	for len(state.events) > sessionEventLimit || (state.bytes > sessionEventMaxBytes && len(state.events) > 1) {
+		state.bytes -= len(state.events[0].Payload)
+		state.events[0] = protocol.Message{}
+		state.events = state.events[1:]
+	}
+	if len(state.events) == 0 {
+		state.events = nil
+		state.bytes = 0
+	}
+}
+
+func (state *sessionState) firstRetainedSeqLocked() uint64 {
+	if len(state.events) > 0 {
+		return state.events[0].Seq
+	}
+	return state.seq + 1
+}
+
+// attachAndReplay atomically installs a new binding and replays every buffered
+// event after lastSeq. Future events cannot overtake the replay because they
+// wait on the same session lock.
+func (s *Server) attachAndReplay(conn *connection, stream *transport.Stream, id string, lastSeq uint64) (protocol.SessionResumeResult, error) {
+	state := s.lookupSession(id)
+	if state == nil {
+		return protocol.SessionResumeResult{SessionID: id, ErrorReason: "session expired"}, fmt.Errorf("session %s no longer exists", id)
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	result := protocol.SessionResumeResult{SessionID: id}
+	if state.deleted {
+		result.ErrorReason = "session expired"
+		return result, fmt.Errorf("session %s no longer exists", id)
+	}
+	state.conn = conn
+	state.stream = stream
+	state.detachedAt = time.Time{}
+	result.FirstSeq = state.firstRetainedSeqLocked()
+	result.LastSeq = state.seq
+	if lastSeq > 0 && lastSeq < state.seq && result.FirstSeq > lastSeq+1 {
+		result.Missed = result.FirstSeq - lastSeq - 1
+	}
+	for i := range state.events {
+		event := state.events[i]
+		if event.Seq <= lastSeq {
+			continue
+		}
+		if err := stream.WriteMessage(&event); err != nil {
+			// The binding is unusable; detach it and let the client retry.
+			state.conn = nil
+			state.stream = nil
+			state.detachedAt = time.Now()
+			return result, fmt.Errorf("replay session %s: %w", id, err)
+		}
+		result.Replayed++
+	}
+	result.Accepted = true
+	result.OK = true
+	return result, nil
+}
+
+// expireSessions removes detached sessions whose resume timeout elapsed and
+// terminates the resources they own.
+func (s *Server) expireSessions(now time.Time) {
+	timeout := s.sessionTimeout()
+	s.sessionsMu.Lock()
+	var expired []*sessionState
+	for id, state := range s.sessionStates {
+		state.mu.Lock()
+		expire := state.conn == nil && !state.detachedAt.IsZero() && now.Sub(state.detachedAt) >= timeout
+		if expire {
+			state.deleted = true
+			delete(s.sessionStates, id)
+			expired = append(expired, state)
+		}
+		state.mu.Unlock()
+	}
+	s.sessionsMu.Unlock()
+	for _, state := range expired {
+		s.cleanupSessionResources(state.id)
+	}
+}
+
+// applyTerminalInput writes terminal input and deduplicates retried input using
+// the per-session request sequence. A duplicate sequence returns success without
+// writing to the PTY again.
+func (s *Server) applyTerminalInput(sessionID string, seq uint64, data []byte) (int, error) {
+	state := s.lookupSession(sessionID)
+	if state == nil || seq == 0 {
+		if err := s.terminal.Input(sessionID, data); err != nil {
+			return 0, err
+		}
+		return len(data), nil
+	}
+	state.inputMu.Lock()
+	defer state.inputMu.Unlock()
+	if seq <= state.lastInputSeq {
+		return len(data), nil
+	}
+	if err := s.terminal.Input(sessionID, data); err != nil {
+		return 0, err
+	}
+	state.lastInputSeq = seq
+	return len(data), nil
+}
+
+// removeSessionsForConnection deletes and terminates every logical session
+// currently attached to this connection. It is used when the server closes the
+// connection permanently (for example, token rotation), so those sessions will
+// never be reattached.
+func (s *Server) removeSessionsForConnection(conn *connection) {
+	if conn == nil {
+		return
+	}
+	s.sessionsMu.Lock()
+	var ids []string
+	for id, state := range s.sessionStates {
+		state.mu.Lock()
+		if state.conn == conn {
+			state.deleted = true
+			delete(s.sessionStates, id)
+			ids = append(ids, id)
+		}
+		state.mu.Unlock()
+	}
+	s.sessionsMu.Unlock()
+	for _, id := range ids {
+		s.cleanupSessionResources(id)
+	}
+}
+
+// cleanupSessionResources terminates whatever terminal, LSP, task or watch
+// happens to own this id. Unknown ids are ignored.
+func (s *Server) cleanupSessionResources(id string) {
+	if id == "" {
+		return
+	}
+	_ = s.terminal.CloseSession(id)
+	_ = s.pool.Stop(s.processCtx, id, 2*time.Second)
+	_ = s.tasks.Cancel(id)
+	_ = s.fsManager.Unwatch(id)
+}
+
+// closeAllSessions terminates every logical session when the server stops.
+func (s *Server) closeAllSessions() {
+	s.sessionsMu.Lock()
+	ids := make([]string, 0, len(s.sessionStates))
+	for id := range s.sessionStates {
+		ids = append(ids, id)
+	}
+	for _, id := range ids {
+		delete(s.sessionStates, id)
+	}
+	s.sessionsMu.Unlock()
+	for _, id := range ids {
+		s.cleanupSessionResources(id)
+	}
+}
+
+func (s *Server) startSessionReaper(ctx context.Context) {
+	interval := s.sessionTimeout() / 4
+	if interval < 250*time.Millisecond {
+		interval = 250 * time.Millisecond
+	}
+	if interval > 5*time.Second {
+		interval = 5 * time.Second
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				s.expireSessions(now)
+			}
+		}
+	}()
+}
+
+// encodeEventPayload encodes a typed msgp event payload.
+func encodeEventPayload(payload any) ([]byte, error) {
+	marshaler, ok := payload.(msgp.Marshaler)
+	if !ok {
+		return nil, fmt.Errorf("event payload type %T does not support msgp", payload)
+	}
+	return marshaler.MarshalMsg(nil)
+}

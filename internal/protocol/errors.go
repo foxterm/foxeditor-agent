@@ -2,7 +2,7 @@ package protocol
 
 import "sort"
 
-// Stable error codes returned in ErrorPayload.Error.Code. Every package in the
+// Stable error codes returned in typed error payloads and message envelopes. Every package in the
 // agent must use these constants rather than defining its own string values.
 const (
 	CodeInvalidRequest     = "invalid_request"
@@ -13,6 +13,7 @@ const (
 	CodeUnauthorized       = "unauthorized"
 	CodeRateLimited        = "rate_limited"
 	CodeCanceled           = "canceled"
+	CodeResourceExhausted  = "resource_exhausted"
 
 	CodeInvalidPath      = "invalid_path"
 	CodeOutsideWorkspace = "outside_workspace"
@@ -78,6 +79,7 @@ var errorCodeCatalog = []ErrorCodeSpec{
 	{CodeCanceled, ErrorCategoryProtocol, "The request was canceled."},
 	{CodeUnauthorized, ErrorCategoryAuth, "Missing or invalid Bearer token."},
 	{CodeRateLimited, ErrorCategoryAuth, "Too many failed authentication attempts. Try again later."},
+	{CodeResourceExhausted, ErrorCategorySession, "A connection resource limit has been reached."},
 	{CodeInvalidPath, ErrorCategoryFilesystem, "The supplied path is invalid."},
 	{CodeOutsideWorkspace, ErrorCategoryFilesystem, "The resolved path is outside the workspace root."},
 	{CodeNotFound, ErrorCategoryFilesystem, "The requested resource was not found."},
@@ -128,7 +130,3 @@ func DefaultErrorMessage(code string) string {
 	return "An unknown error occurred."
 }
 
-// ErrorInfoFor returns a complete ErrorInfo using the default English message.
-func ErrorInfoFor(code string) ErrorInfo {
-	return ErrorInfo{Code: code, Message: DefaultErrorMessage(code)}
-}

@@ -81,38 +81,6 @@ type UninstallResult struct {
 	RemovedPaths *StringList
 }
 
-type installerLanguageWire struct {
-	Language     string   `json:"language"`
-	Name         string   `json:"name"`
-	Description  string   `json:"description"`
-	Binary       string   `json:"binary"`
-	Method       string   `json:"method"`
-	Installed    bool     `json:"installed"`
-	Available    bool     `json:"available"`
-	Source       string   `json:"source"`
-	Path         string   `json:"path"`
-	DefaultArgs  []string `json:"defaultArgs"`
-	Requirements []string `json:"requirements"`
-	Repo         string   `json:"repo"`
-}
-
-type installerListWire struct {
-	Languages []installerLanguageWire `json:"languages"`
-}
-
-type installWire struct {
-	Language string   `json:"language"`
-	Binary   string   `json:"binary"`
-	Path     string   `json:"path"`
-	Binaries []string `json:"binaries"`
-}
-
-type uninstallWire struct {
-	Language     string   `json:"language"`
-	Removed      bool     `json:"removed"`
-	RemovedPaths []string `json:"removedPaths"`
-}
-
 // InstallLanguage installs or updates a language server and waits for completion.
 //
 // The request can take several minutes because the agent downloads and
@@ -124,13 +92,13 @@ func (s *Session) InstallLanguage(language, sessionID string) (*InstallResult, e
 	if strings.TrimSpace(language) == "" {
 		return nil, fmt.Errorf("language must not be empty")
 	}
-	var wire installWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.InstallerInstallResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:   protocol.ChannelInstaller,
 		Action:    "install",
 		SessionID: sessionID,
 		Language:  language,
-		payload:   struct{}{},
+		payload:   &protocol.InstallerRequest{Language: language, SessionID: sessionID},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -147,12 +115,12 @@ func (s *Session) UninstallLanguage(language string) (*UninstallResult, error) {
 	if strings.TrimSpace(language) == "" {
 		return nil, fmt.Errorf("language must not be empty")
 	}
-	var wire uninstallWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.InstallerUninstallResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:  protocol.ChannelInstaller,
 		Action:   "uninstall",
 		Language: language,
-		payload:  struct{}{},
+		payload:  &protocol.InstallerRequest{Language: language},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -166,30 +134,34 @@ func (s *Session) UninstallLanguage(language string) (*UninstallResult, error) {
 // ListInstallerLanguages returns the installer registry and current status of
 // every supported language.
 func (s *Session) ListInstallerLanguages() (*InstallerList, error) {
-	var wire installerListWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.InstallerListResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel: protocol.ChannelInstaller,
 		Action:  "list",
-		payload: struct{}{},
+		payload: &protocol.InstallerRequest{},
 	}, &wire); err != nil {
 		return nil, err
 	}
 	result := &InstallerList{languages: make([]InstallerLanguage, len(wire.Languages))}
 	for i, language := range wire.Languages {
-		result.languages[i] = InstallerLanguage{
-			Language:     language.Language,
-			Name:         language.Name,
-			Summary:      language.Description,
-			Binary:       language.Binary,
-			Method:       language.Method,
-			Installed:    language.Installed,
-			Available:    language.Available,
-			Source:       language.Source,
-			Path:         language.Path,
-			Repo:         language.Repo,
-			DefaultArgs:  newStringList(language.DefaultArgs),
-			Requirements: newStringList(language.Requirements),
-		}
+		result.languages[i] = installerLanguageFromProtocol(language)
 	}
 	return result, nil
+}
+
+func installerLanguageFromProtocol(language protocol.InstallerLanguage) InstallerLanguage {
+	return InstallerLanguage{
+		Language:     language.Language,
+		Name:         language.Name,
+		Summary:      language.Description,
+		Binary:       language.Binary,
+		Method:       language.Method,
+		Installed:    language.Installed,
+		Available:    language.Available,
+		Source:       language.Source,
+		Path:         language.Path,
+		Repo:         language.Repo,
+		DefaultArgs:  newStringList(language.DefaultArgs),
+		Requirements: newStringList(language.Requirements),
+	}
 }

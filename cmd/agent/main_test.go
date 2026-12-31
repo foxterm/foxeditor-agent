@@ -45,7 +45,7 @@ func TestTokenCommandOutput(t *testing.T) {
 }
 
 // TestTokenRotate verifies that --rotate generates a new token and prints a
-// restart notice to stderr.
+// reload notice to stderr.
 func TestTokenRotate(t *testing.T) {
 	t.Setenv(config.EnvHome, t.TempDir())
 	var first, second, stderr bytes.Buffer
@@ -61,8 +61,8 @@ func TestTokenRotate(t *testing.T) {
 	if tokenBefore == "" || tokenAfter == "" || tokenBefore == tokenAfter {
 		t.Fatalf("token rotation had no effect: before=%q after=%q", tokenBefore, tokenAfter)
 	}
-	if !strings.Contains(stderr.String(), "restarted") {
-		t.Fatalf("token --rotate should print a restart notice to stderr: %q", stderr.String())
+	if !strings.Contains(stderr.String(), "reloads") {
+		t.Fatalf("token --rotate should print a reload notice to stderr: %q", stderr.String())
 	}
 }
 

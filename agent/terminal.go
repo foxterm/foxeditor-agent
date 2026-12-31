@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
@@ -75,20 +77,6 @@ func (l *TerminalList) At(index int) *TerminalInfo {
 	return &info
 }
 
-type terminalInfoWire struct {
-	SessionID string `json:"sessionId"`
-	Shell     string `json:"shell"`
-	Cwd       string `json:"cwd"`
-	Cols      int    `json:"cols"`
-	Rows      int    `json:"rows"`
-	PID       int    `json:"pid"`
-	StartedAt string `json:"startedAt"`
-}
-
-type terminalListWire struct {
-	Sessions []terminalInfoWire `json:"sessions"`
-}
-
 // CreateTerminal creates a new interactive PTY session.
 //
 // Output and exit notifications are delivered as terminal/output and
@@ -108,23 +96,21 @@ func (s *Session) CreateTerminal(options *TerminalOptions) (*TerminalInfo, error
 		}
 		argsPtr = &args
 	}
-	requestPayload := struct {
-		Shell string            `json:"shell,omitempty"`
-		Args  *[]string         `json:"args,omitempty"`
-		Cwd   string            `json:"cwd,omitempty"`
-		Env   map[string]string `json:"env,omitempty"`
-		Cols  int               `json:"cols,omitempty"`
-		Rows  int               `json:"rows,omitempty"`
-	}{
-		Shell: options.Shell,
-		Args:  argsPtr,
-		Cwd:   options.Cwd,
-		Env:   options.Env.snapshot(),
-		Cols:  options.Cols,
-		Rows:  options.Rows,
+	requestPayload := &protocol.TerminalRequest{
+		SessionID:     options.SessionID,
+		WorkspaceRoot: options.WorkspaceRoot,
+		Shell:         options.Shell,
+		Cwd:           options.Cwd,
+		Env:           options.Env.snapshot(),
+		Cols:          options.Cols,
+		Rows:          options.Rows,
+		HasArgs:       options.Args != nil,
 	}
-	var wire terminalInfoWire
-	if err := s.doRequestTyped(&RequestOptions{
+	if argsPtr != nil {
+		requestPayload.Args = *argsPtr
+	}
+	var wire protocol.TerminalCreateResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel:       protocol.ChannelTerminal,
 		Action:        "create",
 		SessionID:     options.SessionID,
@@ -140,12 +126,11 @@ func (s *Session) CreateTerminal(options *TerminalOptions) (*TerminalInfo, error
 		Cols:      wire.Cols,
 		Rows:      wire.Rows,
 		PID:       wire.PID,
-		StartedAt: wire.StartedAt,
 	}, nil
 }
 
 // SendTerminalInput writes raw bytes to a terminal session. The bytes are
-// transported with Base64 so arbitrary input is preserved.
+// carried as a typed msgp binary field.
 func (s *Session) SendTerminalInput(sessionID string, data []byte) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
@@ -153,15 +138,7 @@ func (s *Session) SendTerminalInput(sessionID string, data []byte) error {
 	if data == nil {
 		data = []byte{}
 	}
-	return s.doRequestTyped(&RequestOptions{
-		Channel:   protocol.ChannelTerminal,
-		Action:    "input",
-		SessionID: sessionID,
-		payload: struct {
-			Data     []byte `json:"data"`
-			Encoding string `json:"encoding"`
-		}{Data: data, Encoding: "base64"},
-	}, nil)
+	return s.sendTerminalInput(sessionID, &protocol.TerminalRequest{Data: data})
 }
 
 // SendTerminalText writes UTF-8 text to a terminal session. Use
@@ -173,14 +150,34 @@ func (s *Session) SendTerminalText(sessionID, text string) error {
 	if !utf8.ValidString(text) {
 		return fmt.Errorf("text is not valid UTF-8; use SendTerminalInput for raw bytes")
 	}
-	return s.doRequestTyped(&RequestOptions{
+	return s.sendTerminalInput(sessionID, &protocol.TerminalRequest{HasText: true, Text: text})
+}
+
+// sendTerminalInput retries a terminal input request after a transport loss
+// with the same sequence number. The agent deduplicates the sequence, so the
+// bytes reach the PTY at most once even when the original response was lost.
+func (s *Session) sendTerminalInput(sessionID string, payload *protocol.TerminalRequest) error {
+	options := &requestOptions{
 		Channel:   protocol.ChannelTerminal,
 		Action:    "input",
 		SessionID: sessionID,
-		payload: struct {
-			Text string `json:"text"`
-		}{Text: text},
-	}, nil)
+		payload:   payload,
+		seq:       s.nextInputSeq(sessionID),
+	}
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		err = s.doRequestTyped(options, nil)
+		if err == nil || !errors.Is(err, errTransportLost) {
+			return err
+		}
+		if waitErr := s.waitForReconnect(); waitErr != nil {
+			return err
+		}
+		if s.sessionStream(sessionID) == nil {
+			return err
+		}
+	}
+	return err
 }
 
 // ResizeTerminal changes the PTY dimensions. The agent accepts 1 to 1000 for
@@ -189,14 +186,11 @@ func (s *Session) ResizeTerminal(sessionID string, cols, rows int) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
 	}
-	return s.doRequestTyped(&RequestOptions{
+	return s.doRequestTyped(&requestOptions{
 		Channel:   protocol.ChannelTerminal,
 		Action:    "resize",
 		SessionID: sessionID,
-		payload: struct {
-			Cols int `json:"cols"`
-			Rows int `json:"rows"`
-		}{Cols: cols, Rows: rows},
+		payload:   &protocol.TerminalRequest{Cols: cols, Rows: rows},
 	}, nil)
 }
 
@@ -205,21 +199,21 @@ func (s *Session) CloseTerminal(sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session id must not be empty")
 	}
-	return s.doRequestTyped(&RequestOptions{
+	return s.doRequestTyped(&requestOptions{
 		Channel:   protocol.ChannelTerminal,
 		Action:    "close",
 		SessionID: sessionID,
-		payload:   struct{}{},
+		payload:   &protocol.TerminalRequest{},
 	}, nil)
 }
 
 // ListTerminals returns the terminal sessions owned by this connection.
 func (s *Session) ListTerminals() (*TerminalList, error) {
-	var wire terminalListWire
-	if err := s.doRequestTyped(&RequestOptions{
+	var wire protocol.TerminalListResult
+	if err := s.doRequestTyped(&requestOptions{
 		Channel: protocol.ChannelTerminal,
 		Action:  "list",
-		payload: struct{}{},
+		payload: &protocol.TerminalRequest{},
 	}, &wire); err != nil {
 		return nil, err
 	}
@@ -232,7 +226,7 @@ func (s *Session) ListTerminals() (*TerminalList, error) {
 			Cols:      session.Cols,
 			Rows:      session.Rows,
 			PID:       session.PID,
-			StartedAt: session.StartedAt,
+			StartedAt: session.StartedAt.Format(time.RFC3339Nano),
 		}
 	}
 	return result, nil

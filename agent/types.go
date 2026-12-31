@@ -30,37 +30,10 @@ func (e *ProtocolError) Error() string {
 	}
 }
 
-// Response is the raw result of Session.Request.
-//
-// OK, ErrorCode and ErrorMessage describe the protocol-level result. A response
-// with OK=false is not treated as a transport error by Request; the caller can
-// inspect the stable code. Typed Session methods convert that condition into a
-// ProtocolError.
-type Response struct {
-	// RequestID is the id echoed by the agent.
-	RequestID string
-	// Channel is the channel echoed by the agent.
-	Channel string
-	// Action is the action echoed by the agent.
-	Action string
-	// SessionID is the session id echoed by the agent, when present.
-	SessionID string
-	// OK is true when the agent accepted the request.
-	OK bool
-	// ErrorCode is the stable error code when OK is false.
-	ErrorCode string
-	// ErrorMessage is the human-readable error detail when OK is false.
-	ErrorMessage string
-	// PayloadJSON is the exact JSON payload returned by the agent.
-	PayloadJSON string
-}
-
-// RequestOptions describes an arbitrary request envelope.
-//
-// Channel and Action are required. PayloadJSON must be valid JSON and defaults
-// to {} when empty. SessionID, Language and WorkspaceRoot are optional
-// top-level fields documented by the agent's WebSocket protocol.
-type RequestOptions struct {
+// requestOptions carries the fields of one typed request. Session methods
+// populate both the envelope fields and the typed payload; callers use the
+// generated methods rather than constructing it directly.
+type requestOptions struct {
 	// Channel is one of system, fs, lsp, installer, terminal or task.
 	Channel string
 	// Action is the channel-specific action name.
@@ -72,16 +45,18 @@ type RequestOptions struct {
 	// WorkspaceRoot is the optional workspace root for filesystem, LSP, terminal
 	// and task actions.
 	WorkspaceRoot string
-	// PayloadJSON is the channel-specific JSON payload. Empty means {}.
-	PayloadJSON string
 
-	// payload is the typed payload used by the generated Session methods. It
-	// takes precedence over PayloadJSON. The field is intentionally unexported
-	// so the public Go and gomobile API stays unchanged.
+	// payload is the typed payload encoded as msgp. It is intentionally
+	// unexported so the public Go and gomobile API stays unchanged.
 	payload any
+	// seq is the per-session input sequence used for idempotent retries.
+	seq uint64
+	// bypassReconnectWait lets the reconnect loop send session/resume requests
+	// while the session is still marked as reconnecting.
+	bypassReconnectWait bool
 }
 
-// HostInfo describes the agent host that answered a WebSocket connection.
+// HostInfo describes the agent host that answered a QUIC connection.
 //
 // The same fields are returned in the initial system/ready event, in
 // system/info responses and in system/auth responses.
@@ -90,7 +65,7 @@ type HostInfo struct {
 	Authenticated bool
 	// AgentVersion is the running agent version.
 	AgentVersion string
-	// ProtocolVersion is the WebSocket protocol version, currently "1.0".
+	// ProtocolVersion is the channel protocol version, currently "1.0".
 	ProtocolVersion string
 	// Hostname is the operating system host name.
 	Hostname string
@@ -123,6 +98,8 @@ type FeatureSet struct {
 	Terminal bool
 	// Task indicates the streaming command channel.
 	Task bool
+	// Forward indicates the TCP port-forwarding channel.
+	Forward bool
 }
 
 // PingResult is returned by Session.Ping.
@@ -135,12 +112,14 @@ type PingResult struct {
 //
 // Address, Port and Fingerprint are sufficient for Client.Connect. Hostname and
 // Version are informational and are filled for discovered servers. An empty
-// Fingerprint selects plain ws:// and is only allowed for loopback addresses.
+// Fingerprint relies on token authentication alone; a pinned fingerprint is
+// recommended for LAN endpoints.
 type Server struct {
 	// Address is the host name or IP address of the agent.
 	Address string
-	// Port is the WebSocket port. For LAN agents this is the TLS port (58921 by
-	// default); for a local agent it is the loopback port (58920 by default).
+	// Port is the QUIC port. For LAN agents it is the TLS port published by
+	// mDNS (random unless lan.port is fixed); for a local agent it is the
+	// loopback port (58920 by default).
 	Port int
 	// Hostname is the agent host name, available from discovery.
 	Hostname string
@@ -187,14 +166,15 @@ type FSChange struct {
 // Event is a server-initiated message delivered to an EventHandler.
 //
 // Envelope fields are populated for every event. The typed fields below are
-// populated for the known agent events. PayloadJSON always contains the exact
-// payload, so callers can decode fields that are not exposed by this struct.
+// populated for the known agent events. PayloadJSON contains the raw JSON-RPC
+// payload for lsp/message events; typed msgp events populate the typed fields
+// and leave PayloadJSON empty.
 //
 // LSP message events (channel lsp, action message) carry an arbitrary JSON-RPC
 // message in PayloadJSON. Their payload is intentionally not interpreted, so
 // OK, ErrorCode and the other typed fields are not meaningful for those events.
 type Event struct {
-	// Channel is one of system, fs, lsp, installer, terminal or task.
+	// Channel is one of system, fs, lsp, installer, terminal, task or forward.
 	Channel string
 	// Action is the event action name.
 	Action string
@@ -204,7 +184,12 @@ type Event struct {
 	Language string
 	// WorkspaceRoot is the workspace root supplied by the agent when present.
 	WorkspaceRoot string
-	// PayloadJSON is the exact JSON payload of the event.
+	// Seq is the per-session event sequence number. It increases across
+	// reconnects and can be used to deduplicate replayed events. Control events
+	// that do not belong to a logical session use zero.
+	Seq int64
+	// PayloadJSON is the raw JSON-RPC payload for lsp/message events; it is
+	// empty for typed msgp events.
 	PayloadJSON string
 	// OK is the payload's ok flag for known agent events. It is not meaningful
 	// for raw LSP message events.

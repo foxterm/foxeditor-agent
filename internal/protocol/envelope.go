@@ -1,14 +1,15 @@
-// Package protocol defines the unified JSON envelope shared by the FoxEditor Agent and the client.
+// Package protocol defines the FoxEditor Agent wire envelope, typed channel
+// payloads and authentication messages carried in msgp frames.
 //
-// Every WebSocket text message is an Envelope. Server responses reuse the id from the
-// request; server-initiated events carry no id and are correlated via channel, action,
-// and sessionId.
+// Server responses reuse the id from the request; server-initiated events carry
+// no id and are correlated via channel, action, and sessionId. Most channel
+// payloads are typed msgp structures; LSP message payloads remain raw JSON-RPC
+// by nature of the Language Server Protocol.
 package protocol
 
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"os"
 	"sync/atomic"
@@ -26,6 +27,7 @@ const (
 	ChannelInstaller = "installer"
 	ChannelTerminal  = "terminal"
 	ChannelTask      = "task"
+	ChannelForward   = "forward"
 )
 
 // Common action names pushed by the server.
@@ -40,93 +42,40 @@ const (
 	ActionReady    = "ready"
 )
 
-// Envelope is the unified multiplexing envelope on the WebSocket.
+// Envelope is the channel-level multiplexing envelope carried inside Message.
 type Envelope struct {
 	// ID is the unique request identifier (UUID v4); responses must echo the same value.
-	ID string `json:"id,omitempty"`
+	ID string
 	// Channel is the target channel; see the Channel* constants.
-	Channel string `json:"channel"`
+	Channel string
 	// Action is the action name within the channel.
-	Action string `json:"action"`
+	Action string
 	// SessionID correlates LSP processes, terminals, tasks, and file-watching sessions.
-	SessionID string `json:"sessionId,omitempty"`
+	SessionID string
 	// Language is the language identifier used when installing and launching LSP servers.
-	Language string `json:"language,omitempty"`
+	Language string
 	// WorkspaceRoot is the scope root for filesystem operations and the default working directory for LSP and tasks.
-	WorkspaceRoot string `json:"workspaceRoot,omitempty"`
-	// Payload is the channel-specific JSON payload. Raw LSP messages are placed into this field unchanged.
-	Payload json.RawMessage `json:"payload"`
+	WorkspaceRoot string
+	// PayloadFormat identifies how Payload is encoded.
+	PayloadFormat uint8
+	// Seq is the per-session input sequence for idempotent request retries. It
+	// is zero for requests that do not need deduplication.
+	Seq uint64
+	// Payload is the channel-specific typed payload bytes. Raw LSP JSON-RPC messages are placed into this field unchanged.
+	Payload []byte
 }
 
-// ErrorInfo is structured error information exposed to clients.
-type ErrorInfo struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
-// ErrorPayload is the unified payload format for all failure responses.
-type ErrorPayload struct {
-	OK    bool      `json:"ok"`
-	Error ErrorInfo `json:"error"`
-}
-
-// NewErrorPayload constructs a standard error payload.
-func NewErrorPayload(code, message string) ErrorPayload {
-	if message == "" {
-		message = DefaultErrorMessage(code)
-	}
-	return ErrorPayload{
-		OK:    false,
-		Error: ErrorInfo{Code: code, Message: message},
-	}
-}
-
-// EmptyPayload returns JSON representing an empty object, avoiding null.
-func EmptyPayload() json.RawMessage {
-	return json.RawMessage("{}")
-}
-
-// NewEnvelope constructs an envelope from any serializable object. A nil payload becomes {}.
-func NewEnvelope(channel, action, sessionID string, payload any) (Envelope, error) {
-	env := Envelope{
-		Channel:   channel,
-		Action:    action,
-		SessionID: sessionID,
-		Payload:   EmptyPayload(),
-	}
-	if payload == nil {
-		return env, nil
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return Envelope{}, fmt.Errorf("failed to serialize payload: %w", err)
-	}
-	env.Payload = raw
-	return env, nil
-}
-
-// NewRawEnvelope constructs an envelope from already-encoded JSON.
-// The function copies the supplied bytes so the caller can safely reuse the original slice.
-func NewRawEnvelope(channel, action, sessionID string, payload json.RawMessage) Envelope {
-	clone := make(json.RawMessage, len(payload))
+// NewRawEnvelope constructs an envelope from an already-encoded payload. The
+// supplied bytes are copied so the caller can reuse the original slice.
+func NewRawEnvelope(channel, action, sessionID string, payload []byte) Envelope {
+	clone := make([]byte, len(payload))
 	copy(clone, payload)
-	if len(clone) == 0 {
-		clone = EmptyPayload()
-	}
 	return Envelope{
 		Channel:   channel,
 		Action:    action,
 		SessionID: sessionID,
 		Payload:   clone,
 	}
-}
-
-// NormalizePayload normalizes a missing payload to {}.
-func NormalizePayload(payload json.RawMessage) json.RawMessage {
-	if len(payload) == 0 {
-		return EmptyPayload()
-	}
-	return payload
 }
 
 // fallbackIDCounter only participates in unique ID generation when the system cryptographic randomness source is unavailable.

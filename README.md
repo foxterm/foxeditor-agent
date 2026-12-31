@@ -7,7 +7,7 @@ Repository: [github.com/foxterm/foxeditor-agent](https://github.com/foxterm/foxe
 [![CI](https://github.com/foxterm/foxeditor-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/foxterm/foxeditor-agent/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/foxterm/foxeditor-agent)](https://github.com/foxterm/foxeditor-agent/releases)
 
-FoxEditor Agent is the single-binary remote development daemon for the native FoxEditor code editor. It multiplexes six capabilities over one authenticated WebSocket connection:
+FoxEditor Agent is the single-binary remote development daemon for the native FoxEditor code editor. It multiplexes seven capabilities over one token-authenticated QUIC connection:
 
 1. `system` — handshake, host information, feature flags and environment diagnostics.
 2. `fs` — scoped remote filesystem operations and recursive change watching.
@@ -15,8 +15,9 @@ FoxEditor Agent is the single-binary remote development daemon for the native Fo
 4. `installer` — one-command installation of popular language servers into `~/.foxeditor/lsp/`.
 5. `terminal` — full interactive PTY sessions with dynamic `TIOCSWINSZ` resizing.
 6. `task` — streaming build/test/Git command runner with process-group cancellation.
+7. `forward` — TCP port forwarding over QUIC streams to targets reachable by the agent; loopback targets are allowed by default and additional hosts can be allowlisted.
 
-The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships as a pure-Go static binary (`CGO_ENABLED=0`), and uses only three direct dependencies: `gorilla/websocket`, `fsnotify` and `creack/pty`.
+The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships as a pure-Go static binary (`CGO_ENABLED=0`), and uses direct dependencies `quic-go`, `msgp`, `fsnotify` and `creack/pty`, plus `x/net`/`x/sys` for mDNS and socket options.
 
 ## Contents
 
@@ -27,7 +28,7 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
 - [CLI reference](#cli-reference)
 - [Configuration](#configuration)
 - [Environment](#environment)
-- [WebSocket protocol](#websocket-protocol)
+- [QUIC protocol](#quic-protocol)
   - [Connection and envelope](#connection-and-envelope)
   - [system](#system-channel)
   - [fs](#fs-channel)
@@ -35,6 +36,7 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
   - [installer](#installer-channel)
   - [terminal](#terminal-channel)
   - [task](#task-channel)
+  - [forward](#forward-channel)
 - [Go Mobile client SDK](#go-mobile-client-sdk)
 - [Error code reference](#error-code-reference)
 - [Language server registry](#language-server-registry)
@@ -47,8 +49,8 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
 
 ## Requirements
 
-- Go **1.23 or newer** to build from source or use `--from-source`; release and prebuilt-binary installs do not require Go.
-- The Go Mobile client SDK additionally requires macOS with a full Xcode installation and Go **1.26 or newer** for its `mobilebuild/` module; the daemon itself remains compatible with Go 1.23.
+- Go **1.26 or newer** to build from source or use `--from-source`; release and prebuilt-binary installs do not require Go.
+- The Go Mobile client SDK additionally requires macOS with a full Xcode installation and Go **1.26 or newer**; the daemon and root module use Go 1.26 as well.
 - macOS or Linux; `amd64` or `arm64`.
 - Runtime requirements depend on the feature in use:
   - `go` toolchain for installing `gopls`.
@@ -99,7 +101,7 @@ URI: foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 hex characters>
 
 Paste the URI into FoxEditor or configure the host, port and token manually. Open the `foxeditor://` URI only in FoxEditor: it contains the access token.
 
-`start` runs the agent in the foreground. By default it serves local clients on `ws://127.0.0.1:58920` and LAN clients on `wss://0.0.0.0:58921` with mandatory TLS; UDP discovery listens on `58920`. The local `host` must remain a loopback address. Adjust the `lan` section in `agent.json` to change the LAN listener or disable it.
+`start` runs the agent in the foreground. The fixed local endpoint is `127.0.0.1:58920` (QUIC/TLS); the LAN listener uses a random QUIC port by default (`lan.port: 0`) and publishes the actual port through mDNS. The local `host` must remain a loopback address. Set a fixed `lan.port` in `agent.json` when a stable firewall/NAT port is needed.
 
 ```bash
 # Discover LAN agents and print verified wss endpoints with TLS fingerprints
@@ -114,71 +116,65 @@ Paste the URI into FoxEditor or configure the host, port and token manually. Ope
 ./bin/foxeditor-agent lsp install go
 ```
 
-To install a local build into `~/.foxeditor/bin` through the installer, run `./scripts/install.sh --from-source [--service]` (requires Go 1.23+). A prebuilt binary can be installed with `./scripts/install.sh --binary <path|url>`.
+To install a local build into `~/.foxeditor/bin` through the installer, run `./scripts/install.sh --from-source [--service]` (requires Go 1.26+). A prebuilt binary can be installed with `./scripts/install.sh --binary <path|url>`.
 
 ## Security model
 
-- **Bearer token at upgrade time.** `GET /ws` must carry exactly one `Authorization: Bearer <token>` header. A token in the query string is never accepted.
-- **Random token.** Generated tokens are `fxe_` followed by 32 cryptographically random bytes in lowercase hex (64 characters, 256 bits).
-- **Filesystem permissions.** `agent.json` is forced to `0600` on every load and save; the configuration directory is forced to `0700`.
-- **Brute-force protection.** Five consecutive authentication failures from one source IP lock that source for 60 seconds. While locked, even a valid token receives HTTP `429` with `Retry-After`. `X-Forwarded-For` is intentionally ignored; the TCP peer address is used.
-- **Loopback is plain; LAN is TLS.** The local listener only accepts loopback hosts and speaks plain `ws://`. The LAN listener uses `wss://` with TLS 1.2+ and a self-signed ECDSA certificate stored under `~/.foxeditor/tls/`; non-loopback plaintext listeners are rejected. The certificate is pinned by SHA-256 fingerprint delivered through authenticated discovery. Keep the LAN firewall closed to untrusted networks; do not expose the service to the public internet.
-- **Discovery is token-authenticated.** UDP discovery uses HMAC-SHA256 keys derived from the access token; the token is never transmitted. Only replies carrying a valid response MAC are accepted, and clients must pin the reported certificate fingerprint before sending the Bearer token. See [LAN discovery](#lan-discovery).
-- **The token is powerful.** A token holder can execute arbitrary commands through `terminal` and `task` under the agent's user account. The `fs` channel confines operations to the supplied `workspaceRoot`, but terminal/task processes are not sandboxed. Treat the token like an SSH key.
-- **Token rotation.** `foxeditor-agent token --rotate` writes a new token immediately. A running agent must be restarted to pick it up.
-- **Feature switches.** `enable_fs`, `enable_lsp`, `enable_terminal`, `enable_task` and `enable_installer` disable their channels; requests receive `feature_disabled`. `system` is always enabled.
-- **Heartbeats.** The server pings every 25 seconds and expects a pong within 60 seconds. Standard WebSocket clients answer automatically.
+- **Mutual token handshake.** After the QUIC/TLS 1.3 handshake, the client runs `AuthHello → AuthChallenge → AuthFinish` on the control stream. Both sides prove knowledge of the access token. The token itself never appears on the wire; only HMAC proofs derived from it are sent, bound to the QUIC connection's TLS exporter.
+- **Random secret.** An auto-generated token is `fxe_` followed by the lowercase hex encoding of 32 cryptographically random bytes (256 bits).
+- **File permissions.** Loading and saving tighten `agent.json` to `0600` and the config directory to `0700`.
+- **Brute-force protection.** Five consecutive authentication failures from one source IP lock it out for 60 seconds. Failures are counted by QUIC peer address; forwarding headers are not trusted.
+- **TLS 1.3 everywhere.** Local, LAN and remote connections all use QUIC/TLS 1.3; there is no plaintext loopback exception. The server certificate is a self-signed ECDSA certificate under `~/.foxeditor/tls/`. Clients may pin the SHA-256 fingerprint from mDNS TXT, but the token mutual proof is the trust anchor.
+- **mDNS discovery is public.** mDNS publishes the instance, version, capabilities, certificate fingerprint and actual QUIC port, never the token. Any host on the LAN can see the service; connecting still requires the token handshake.
+- **The token is powerful.** Possession allows arbitrary commands as the agent user through `terminal` and `task`. `fs` is confined to the requested `workspaceRoot`, but terminal and task processes are not sandboxed. Treat the token like an SSH private key.
+- **Rotation.** `foxeditor-agent token --rotate` writes a new token. A running agent watches `agent.json`, switches to the new token and closes connections authenticated with the previous token.
+- **Feature switches.** `enable_fs`, `enable_lsp`, `enable_terminal`, `enable_task`, `enable_installer` and `enable_forward` disable individual channels; requests receive `feature_disabled`. `system` is always available.
+- **Connection keepalive.** QUIC sends keepalive packets every 15 seconds with a 60-second idle timeout; connection loss triggers cleanup.
 
-## LAN discovery
+The agent exposes two QUIC endpoints:
 
-The agent exposes two WebSocket endpoints and one discovery responder:
+- Local: `127.0.0.1:58920`, a fixed loopback port, QUIC/TLS.
+- LAN: `<LAN IP>:<QUIC port>`. `lan.enabled` defaults to `true`; `lan.port` defaults to `0` (random) and the actual port is published through mDNS.
 
-- Local: `ws://127.0.0.1:58920/ws` — plaintext, loopback only.
-- LAN: `wss://<LAN IP>:58921/ws` — TLS mandatory; `lan.enabled` defaults to `true`.
-- Discovery: UDP `58920` — broadcast query and unicast authenticated reply.
+mDNS behavior:
+
+- Service type: `_foxeditor._udp.local.`.
+- UDP 5353 is shared with the system mDNSResponder/Avahi through `SO_REUSEADDR`/`SO_REUSEPORT`; do not bind it exclusively.
+- PTR, SRV, TXT and A records are advertised. The SRV port is the actual QUIC port; A records are the host's non-loopback IPv4 addresses.
+- TXT keys: `id`, `proto=1`, `alpn=foxeditor`, `fp` (TLS SHA-256 fingerprint), `caps`, `v`. The token is never included.
+- The advertiser probes/announces at startup, re-announces on the TTL schedule, sends TTL=0 goodbyes on shutdown and re-joins multicast groups when interfaces change.
+- If the port is random and mDNS is disabled, remote clients cannot discover the service; use a fixed port or manual endpoints.
 
 Discovery flow:
 
-1. A client with the access token derives discovery keys and broadcasts a query to UDP 58920 on each active IPv4 interface. The bundled CLI also queries loopback.
-2. The agent verifies the query MAC, applies a per-source rate limit and replies unicast with its agent version, hostname, TLS port, certificate fingerprint and a response MAC.
-3. The client verifies the response MAC and echoed nonce, uses the UDP source address as the host, pins the certificate fingerprint and connects to `wss://<IP>:<port>/ws`. The Bearer token is sent only inside TLS.
+1. The agent binds its fixed local port and its random/fixed LAN QUIC listener, then publishes the actual port in the mDNS SRV record.
+2. A client browses `_foxeditor._udp.local.`, resolves SRV/TXT/A from the responses and connects QUIC using the A-record IP and SRV port. It does not rely on system resolution of `.local`.
+3. After the TLS handshake the client performs the mutual token challenge-response. The mDNS fingerprint is a pinning hint, not the trust root.
+4. If discovery fails, use a manual `host:port` and token.
 
-Because both the query and response are keyed by the token, discovery is not an unauthenticated scan: the client must already have the access token. The token itself never appears in UDP packets.
-
-Wire format:
-
-```text
-Query:    FEDA | ver=1 | type=1 | flags=0 | reserved=0 | nonce[16] | MAC[32]
-Response: FEDA | ver=1 | type=2 | flags=0 | reserved=0 | nonce[16] |
-          tls_port[2] | cert_fp[32] | version_len[1] | version |
-          hostname_len[1] | hostname | MAC[32]
-```
-
-- `tls_port` is big-endian. MAC is HMAC-SHA256 over every preceding byte.
-- Keys: `master = HMAC-SHA256(token, "foxeditor-discovery-v1")`, `query_key = HMAC-SHA256(master, "query")`, `response_key = HMAC-SHA256(master, "response")`.
-- Version strings are limited to 64 bytes and hostnames to 128 bytes; replies stay small.
+The mDNS port 5353 is fixed by the protocol and cannot be randomized; the QUIC service port is the randomized one. If the system mDNS daemon binds 5353 exclusively and sharing fails, the agent logs the failure and disables discovery; use a fixed QUIC port and manual endpoint. mDNS is link-local only; internet access needs a fixed port, VPN or relay.
 
 CLI:
 
 ```bash
 foxeditor-agent discover
-foxeditor-agent discover --json --timeout 2s --token fxe_...
+foxeditor-agent discover --json --timeout 2s
+foxeditor-agent discover --port 5353
 ```
 
-By default `discover` reads the token and discovery port from `agent.json`; pass `--token` when running on a client machine without an agent config.
+`discover` does not need the token and never writes it to mDNS. Apple clients should prefer native Bonjour browsing (avoiding the iOS raw-multicast entitlement) and pass host/port to the Go SDK; the Go/CLI/desktop clients use the built-in mDNS browser.
 
 TLS identity:
 
-- On first LAN start the agent writes `~/.foxeditor/tls/server.crt` and `server.key` (ECDSA P-256, self-signed, 10-year validity, key mode `0600`).
-- The certificate includes the machine hostname, `localhost`, `127.0.0.1` and `::1` in its SANs. Clients pin the SHA-256 fingerprint from the authenticated discovery reply, so no public CA is required.
-- Delete both files to rotate the identity; clients must rediscover the new fingerprint.
-- Allow TCP 58921 and UDP 58920 through the LAN firewall.
+- On first start the agent writes `~/.foxeditor/tls/server.crt` and `server.key` (ECDSA P-256, self-signed, 10 years, private key `0600`); local and LAN QUIC share it.
+- The certificate SAN includes the host name, `localhost`, `127.0.0.1` and `::1`. Clients may pin the fingerprint, but the token handshake is the authentication check.
+- Delete both files to rotate the identity; clients must rediscover the fingerprint.
+- The firewall must allow UDP 5353 (mDNS) and the actual QUIC UDP port. A random port changes on restart; configure a fixed `lan.port` when stable firewall rules are required.
 
-The editor client must verify the discovery MAC, pin the TLS fingerprint and send the access token only over `wss://`. `foxeditor-agent discover` is the reference discovery client.
-
-The Go Mobile client in `agent/` implements this flow through `Client.DiscoverServers` and `Client.Connect`. See the [Go Mobile client SDK guide](docs/client.md). The [Remote development section](docs/swift-package.md#remote-development) covers the client-side workflow: opening a remote folder, browsing and editing files, watching changes, and running remote LSP, terminals and tasks.
+`Client.DiscoverServers` (mDNS) and `Client.Connect` (QUIC + token) in `agent/` implement this flow. See the [Go Mobile client SDK guide](docs/client.md). The client-side remote-development workflow is documented in [Remote development](docs/swift-package.md#remote-development).
 
 ## CLI reference
+
 
 ```text
 foxeditor-agent start [--host HOST] [--port PORT]
@@ -195,10 +191,10 @@ foxeditor-agent help
 
 | Command | Behavior |
 | --- | --- |
-| `start` | Runs the local WebSocket server and the LAN TLS listener in the foreground and handles `SIGINT`/`SIGTERM` gracefully. `--host` must be a loopback address; LAN TLS and discovery follow the `lan` section of `agent.json`. Explicit `--host` / `--port` values are persisted to `agent.json`, so a later `token` prints matching details. |
+| `start` | Runs the fixed local QUIC endpoint and the LAN QUIC listener in the foreground and handles `SIGINT`/`SIGTERM` gracefully. `--host` must be a loopback address; the LAN port and mDNS are configured by the `lan` and `mdns` sections of `agent.json`. Explicit `--host` / `--port` values are persisted to `agent.json`, so a later `token` prints matching details. |
 | `token` | Prints the loopback `Host`, `Port`, `Token` and import `URI`. Creates the config file on first use. Use `discover` for LAN endpoints. |
-| `discover` | Sends token-authenticated UDP discovery queries and prints verified `wss://` endpoints with TLS fingerprints. `--json` prints the result array, `--timeout` defaults to 3s, `--token` defaults to `agent.json`, and `--port` defaults to the configured discovery port. |
-| `token --rotate` | Generates and persists a new token. The warning about restarting a running agent is written to stderr. |
+| `discover` | Browses the LAN with mDNS/DNS-SD and prints the QUIC port, addresses, version and TLS fingerprint from TXT. `--json` prints the result array, `--timeout` defaults to 3s, and `--port` defaults to 5353. Discovery does not require the token. |
+| `token --rotate` | Generates and persists a new token. A running agent reloads it automatically and closes old connections. |
 | `lsp list` | Shows each registered language, server binary, managed install state, final availability, source (`config`, `managed`, `path`) and resolved path. |
 | `lsp install <language>` | Installs or updates a server. Progress is printed to stderr and the final path to stdout. |
 | `lsp uninstall <language>` | Removes only files managed under `~/.foxeditor/lsp`; global installations on `PATH` are untouched. |
@@ -225,9 +221,10 @@ Default location: `~/.foxeditor/agent.json`. Set `FOXEDITOR_HOME` to relocate th
   "lan": {
     "enabled": true,
     "host": "0.0.0.0",
-    "port": 58921,
-    "discovery_enabled": true,
-    "discovery_port": 58920
+    "port": 0
+  },
+  "mdns": {
+    "enabled": true
   },
   "token": "fxe_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "enable_fs": true,
@@ -235,6 +232,9 @@ Default location: `~/.foxeditor/agent.json`. Set `FOXEDITOR_HOME` to relocate th
   "enable_terminal": true,
   "enable_task": true,
   "enable_installer": true,
+  "enable_forward": true,
+  "forward_allow_hosts": [],
+  "session_resume_seconds": 300,
   "lsp": {
     "go": {
       "command": "/opt/homebrew/bin/gopls",
@@ -254,13 +254,14 @@ Field semantics:
 | Field | Description |
 | --- | --- |
 | `host`, `port` | Local listener address. `host` must be a loopback address (`127.0.0.1`, `::1` or `localhost`); missing defaults are `127.0.0.1` and `58920`. |
-| `lan.enabled` | Enables the TLS LAN listener and discovery responder. Defaults to `true`. |
-| `lan.host` | LAN TLS bind address, default `0.0.0.0` (all interfaces). |
-| `lan.port` | LAN TLS WebSocket port, default `58921`; it must differ from `port`. |
-| `lan.discovery_enabled` | Enables UDP discovery when `lan.enabled` is true. Defaults to `true`. |
-| `lan.discovery_port` | UDP discovery port, default `58920`. It may equal `port` because TCP and UDP are separate. |
+| `lan.enabled` | Enables the LAN QUIC listener and mDNS advertisement. Defaults to `true`. |
+| `lan.host` | LAN QUIC bind address, default `0.0.0.0` (all interfaces). |
+| `lan.port` | LAN QUIC port. Default `0` lets the kernel choose a random port, which is published in the mDNS SRV record; a non-zero value is a fixed port. A fixed port must differ from the local `port`. |
+| `mdns.enabled` | Enables mDNS/DNS-SD advertisement. Defaults to `true`; the mDNS port is fixed at UDP 5353. |
 | `token` | Access token. If missing, the agent generates one and writes it back. |
-| `enable_fs`, `enable_lsp`, `enable_terminal`, `enable_task`, `enable_installer` | Per-channel switches, all `true` by default. Missing fields in an older/partial file default to `true`. |
+| `enable_fs`, `enable_lsp`, `enable_terminal`, `enable_task`, `enable_installer`, `enable_forward` | Per-channel switches, all `true` by default. Missing fields in an older/partial file default to `true`. |
+| `forward_allow_hosts` | Additional hosts reachable through the `forward` channel. Loopback targets are always allowed; `"*"` allows any host. Empty by default. |
+| `session_resume_seconds` | How long detached terminal, LSP, task and file-watch sessions are kept for reattachment. Default `300`; zero uses the default. |
 | `lsp` | Optional per-language overrides keyed by canonical language ID or alias. |
 
 LSP override semantics:
@@ -296,53 +297,48 @@ Startup and persistence:
 
 Shell PATH discovery loads the user's interactive login Shell (`-ilc`), so nvm, Homebrew, asdf, mise and similar setups are visible even when the daemon is launched by launchd/systemd. Query results are cached per connection; failures fall back to the process PATH.
 
-## WebSocket protocol
+## QUIC protocol
 
 ### Connection and envelope
 
-- Local endpoint: `ws://<host>:<port>/ws` (`host` must be a loopback address).
-- LAN endpoint: `wss://<lan-host>:<lan-port>/ws` (TLS required).
-- Authentication: `Authorization: Bearer <token>` on the HTTP upgrade request.
-- Health check (no auth): `GET /healthz`.
-- Transport: JSON text frames (binary frames carrying JSON are accepted).
-- Every message uses the same envelope:
+- Transport: QUIC (`quic-go`), ALPN `foxeditor`, TLS 1.3; 0-RTT is disabled.
+- Local endpoint: `127.0.0.1:58920`; LAN endpoints come from mDNS or manual configuration.
+- Each client connection is one QUIC connection. The client opens the streams:
+  - a control stream for token authentication, connection-level messages and events;
+  - one session stream per terminal, LSP, task or file watch;
+  - one RPC stream per stateless request.
+- Each stream frame is a 4-byte big-endian length followed by a msgp-encoded `protocol.Message`. Authentication and control messages use msgp as well.
+- `Message` fields include `type`, `flags`, `payloadFormat`, `id`, `channel`, `action`, `sessionId`, `language`, `workspaceRoot`, the response status (`ok`, `errorCode`, `errorMessage`), `seq` and `payload`. The client generates a UUID request `id`; responses echo `id`, `channel` and `action`.
+- The outer frame, authentication, control messages and all channel payloads use msgp. The `system`, `fs`, `lsp`, `installer`, `terminal`, `task` and `forward` channels use typed payloads generated from `internal/protocol`; the JSON snippets in the tables below describe field names and semantics, not wire encoding. LSP `message` payloads and events remain raw JSON-RPC as required by LSP. There is no generic JSON request API.
+- Successful responses set `ok`; failures set `ok: false` with `errorCode` and `errorMessage` in the response message and a typed `ErrorResponse` payload carrying the same code and message.
+- Session-scoped events carry a monotonically increasing `seq`. The agent keeps a bounded replay buffer per logical session and replays events after a reconnect.
+- Server-initiated events have no `id` and are correlated by `channel`, `action` and `sessionId`.
+- Start requests may be followed immediately by events; clients should buffer by `sessionId` and must not assume the start response arrives first.
+- Requests on one session stream are handled in order; RPC streams run concurrently. For dependent filesystem operations, wait for the previous response.
+- After the connection is established the server sends `system` / `ready` on the control stream with `authenticated: true`, feature switches and host information. Token validation already happened in the QUIC authentication handshake.
+- Limits: one message 160 MiB, file read/write 64 MiB, LSP payload 128 MiB, LSP header block 64 KiB, terminal dimensions 1000 × 1000.
+- Closing the QUIC connection detaches its logical sessions; PTYs, tasks, LSP processes and watchers stay alive for the resume window before they are terminated.
 
-```json
-{
-  "id": "request UUID",
-  "channel": "system | fs | lsp | installer | terminal | task",
-  "action": "action name",
-  "sessionId": "session id",
-  "language": "language id",
-  "workspaceRoot": "workspace path",
-  "payload": {}
-}
-```
+### Session recovery
 
-Rules:
-
-- Request `id`s are UUID v4 strings generated by the client. A response reuses the request's `id`, `channel` and `action`.
-- Responses carry the result directly in `payload`, with `"ok": true`; failures use:
-  ```json
-  {"ok": false, "error": {"code": "stable_code", "message": "English detail"}}
-  ```
-- Server-initiated events have no `id`. Correlate them with `channel`, `action` and `sessionId`.
-- Successful events may arrive immediately after a start request; a client should buffer events by `sessionId` rather than assuming the start response is always the first message. In particular, terminal and task output can be produced before the creation/start acknowledgement.
-- Top-level `sessionId`, `language` and `workspaceRoot` are canonical. Some payloads also accept the same fields as fallbacks.
-- Actions that affect one `lsp`, `terminal` or `task` session are executed in arrival order when `sessionId` is supplied in the envelope (recommended). Filesystem operations are concurrent; wait for a response when one operation depends on another (for example `write` then `rename`).
-- On connect the server immediately emits a `system` / `ready` event with `authenticated: true`, feature flags and host metadata. The upgrade-time token check is the real authentication; `system` / `auth` is an in-band confirmation handshake and does not re-check a token.
-- Limits: WebSocket message 160 MiB, file read/write 64 MiB, LSP payload 128 MiB, LSP header block 64 KiB, terminal dimensions 1000 columns × 1000 rows.
-- On graceful shutdown, open WebSockets are closed and child processes are reclaimed.
+- Logical sessions (terminal, LSP, task, file watch and installer progress) are owned by the agent service rather than a QUIC connection.
+- If the transport drops, the client automatically reconnects and sends `system` / `resume` with the last event sequence for each known session. Buffered events are replayed in order and already-seen sequence numbers are ignored.
+- Terminal input requests carry a per-session input sequence. Retries after a reconnect reuse the same sequence, and the agent writes the bytes to the PTY at most once.
+- Detached sessions remain for `session_resume_seconds` (default 300). After that, their PTYs, LSP processes, tasks, watchers and replay buffers are terminated.
+- Local port forwards are closed when the transport drops; re-open them after reconnect. Logical sessions do not survive an agent restart.
+- An intentional server close, such as token rotation or server shutdown, closes the Session and invokes `OnClosed` instead of reconnecting.
 
 ### `system` channel
+
 
 | Action | Payload | Result |
 | --- | --- | --- |
 | `auth`, `hello` | `{}` | Host metadata plus `authenticated: true`. |
 | `info` | `{}` | Same host metadata. |
 | `features` | `{}` | `{"ok": true, "features": {"system": true, "fs": true, ...}}`. |
-| `ping` | `{}` | `{"ok": true, "time": "<RFC3339>"}`. |
-| `doctor` | `{}` | The full doctor report expanded at the payload top level, with `ok: true`. |
+| `ping` | `{}` | Typed `PingResult` with `ok` and UTC `time`. |
+| `doctor` | `{}` | Typed `DoctorReport` with platform, shell, tools and language-server statuses. |
+| `resume` | `{sessionId, lastSeq}` | Typed `SessionResumeResult` with `accepted`, sequence bounds, replayed count and missed count. |
 
 Host metadata fields: `agentVersion`, `protocolVersion` (`"1.0"`), `hostname`, `os`, `arch`, `pid`, `startedAt`, `uptimeSeconds`, `features`. The token is never included.
 
@@ -360,7 +356,7 @@ Paths are confined to the request's `workspaceRoot` (top-level, or `payload.work
 | `mkdir` | `{"path": "a/b"}` | Equivalent to recursive mkdir. |
 | `rename` | `{"from": "a.txt", "to": "b.txt", "overwrite": false}` | `overwrite` defaults to `false`. Directories are never overwritten. |
 | `delete` | `{"path": "dir", "recursive": true}` | Files and symlinks need no flag; directories require `recursive: true`. Deleting a symlink removes only the link. The workspace root cannot be deleted. |
-| `watch` | `{"path": ".", "id": "optional-watch-id"}` | Recursively watches directories. Returns `{"ok": true, "watchId", "root", "path"}`. Watch IDs come from `payload.id`, `payload.watchId`, envelope `sessionId`, payload `sessionId`, or are generated. |
+| `watch` | `{"path": ".", "id": "optional-watch-id"}` | Recursively watches directories. Returns `ok`, `watchId`, `workspaceRoot` and `path`. Watch IDs come from `payload.id`, `payload.watchId`, envelope `sessionId`, payload `sessionId`, or are generated. |
 | `unwatch` | `{"id": "watch-id"}` (or every other ID source above) | Stops the watcher. |
 
 `list` result:
@@ -385,7 +381,7 @@ Paths are confined to the request's `workspaceRoot` (top-level, or `payload.work
 }
 ```
 
-`read` includes `path`, `workspaceRoot`, `encoding`, `content`, `size`, `modTime`, `mode`.
+`read` includes `path`, `workspaceRoot`, `encoding`, `content` (raw bytes in the typed payload), `size`, `modTime`, `mode`. The `encoding` field reports how the file was interpreted; callers do not need to Base64-decode the content themselves.
 `write` includes `path`, `workspaceRoot`, `encoding`, `size`, `modTime`.
 
 Ignored directories (unless `includeIgnored` is true): `.git`, `node_modules`, `vendor`, `dist`, `build`, `target`, `.next`, `.nuxt`, `.venv`, `venv`, `__pycache__`, `.idea`, `.cache`, `.turbo`, `coverage`, `.gradle`, `.mypy_cache`, `.pytest_cache`, `Pods`, `.dart_tool`. Directory watching does not descend into these either. If the watch path itself has an ignored name, that explicit root is still watched; only ignored descendants are skipped.
@@ -430,7 +426,7 @@ Language server lookup priority:
 2. `~/.foxeditor/lsp/bin/<binary>`.
 3. The login Shell's full `PATH`.
 
-At most 16 LSP processes may run concurrently on one WebSocket connection.
+At most 16 LSP processes may run concurrently on one QUIC connection.
 
 Default arguments:
 
@@ -447,9 +443,9 @@ Default arguments:
 Events:
 
 - `lsp` / `message`: `payload` is the exact JSON body read from the server's stdout, byte-for-byte. Header details are not re-emitted. `language` and `workspaceRoot` are included.
-- `lsp` / `stderr`: `{"ok": true, "text": "..."}`. Use for logs; stderr is not part of JSON-RPC framing.
-- `lsp` / `exit`: `{"ok": true, "exitCode": 0, "signal": ""}`. A signaled process reports `128 + signal` (for example 143 for `SIGTERM`) and sets `signal`.
-- `lsp` / `error`: LSP framing errors use `{"ok": false, "error": {"code": "lsp_error", ...}}`. A malformed stdout frame terminates the process group because the stream is no longer synchronized.
+- `lsp` / `stderr`: typed payload with `ok` and `text`. Use for logs; stderr is not part of JSON-RPC framing.
+- `lsp` / `exit`: typed payload with `ok`, `exitCode` and `signal`. A signaled process reports `128 + signal` (for example 143 for `SIGTERM`) and sets `signal`.
+- `lsp` / `error`: typed `ErrorResponse` payload with the same `ok`/`code`/`message` fields as other failures. A malformed stdout frame terminates the process group because the stream is no longer synchronized.
 
 Framing guarantees:
 
@@ -457,11 +453,11 @@ Framing guarantees:
 - Incoming header blocks are capped at 64 KiB, payloads at 128 MiB. Only `Content-Length` is interpreted; other headers are ignored. Truncated or invalid lengths terminate that session with an `error` event.
 - Writes to stdin for one session are serialized. Requests affecting a session are also processed in arrival order when `sessionId` is supplied in the envelope, so `start` → `message` → `stop` can be sent without waiting for intermediate responses in normal use; waiting for the `start` response before sending `initialize` is still recommended.
 
-Example:
+Field example (not wire encoding; control requests are typed msgp and the message payload stays raw JSON-RPC):
 
-```json
-{"id":"4fe3...","channel":"lsp","action":"start","sessionId":"go-1","language":"go","workspaceRoot":"/Users/me/project","payload":{}}
-{"id":"1a77...","channel":"lsp","action":"message","sessionId":"go-1","payload":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"file:///Users/me/project","capabilities":{}}}}
+```text
+id=4fe3... channel=lsp action=start sessionId=go-1 language=go workspaceRoot=/Users/me/project payload={}
+id=1a77... channel=lsp action=message sessionId=go-1 payload={"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"file:///Users/me/project","capabilities":{}}}
 ```
 
 ### `installer` channel
@@ -472,11 +468,7 @@ Example:
 | `uninstall` | Top-level `language` (required). | `{"ok": true, "language", "removed": true, "removedPaths": [...]}`. Only managed files are removed. |
 | `list`, `status` | — | `{"ok": true, "languages": [...]}`. Each entry includes `language`, `name`, `description`, `binary`, `method`, `installed` (managed install present), `available` (resolved through the normal lookup order), `source`, `path`, `defaultArgs`, `requirements`, `repo`. |
 
-Progress events use channel `installer`, action `progress`, and payload:
-
-```json
-{"language":"typescript","percent":50,"status":"npm: added 3 packages", "done":false}
-```
+Progress events use channel `installer`, action `progress`, with typed fields `ok`, `language`, `percent`, `status`, `done` and `error` (for example `language: "typescript"`, `percent: 50`, `status: "npm: added 3 packages"`).
 
 `done` is true on the final success or failure event. A failed event also has `"error": "..."`; the request itself still finishes with an `ok: false` error payload. Percentages are monotonic; log-style statuses can repeat the same percentage. Downloads report real byte progress when `Content-Length` is available. Installations of the same language are serialized across the daemon; unrelated languages can run concurrently.
 
@@ -504,10 +496,12 @@ Release downloads are limited to 1 GiB per asset; extraction limits are 2 GiB an
 
 ### `terminal` channel
 
+This channel uses typed msgp payloads. The tables below describe field structure in JSON form for readability; they do not represent the wire encoding.
+
 | Action | Payload | Result |
 | --- | --- | --- |
 | `create`, `open`, `start` | `{"shell": "/bin/zsh", "args": [...], "cwd": "...", "env": {...}, "cols": 80, "rows": 24}`. All optional. | Creates a PTY and starts the Shell. Response: `{"ok": true, "sessionId", "shell", "cwd", "cols", "rows", "pid"}`. |
-| `input` | `{"sessionId": "term-1", "data": "<base64>"}`; alternatively `{"text": "raw unicode"}` or `{"data": "...", "encoding": "utf8"}`. | `{"ok": true, "bytes": N}`. |
+| `input` | `data` (raw bytes) or `text` (raw Unicode text). | `{"ok": true, "bytes": N}`. |
 | `resize` | `{"sessionId": "term-1", "cols": 120, "rows": 40}`. | Calls `TIOCSWINSZ` via `pty.Setsize`. Response: `{"ok": true, "cols", "rows"}`. |
 | `close` | `{"sessionId": "term-1"}`. | Sends `SIGHUP` to the process group, closes the PTY and escalates to `SIGKILL` after 2 seconds if needed. |
 | `list` | — | `{"ok": true, "sessions": [...]}`. |
@@ -519,13 +513,15 @@ Details:
 - Default size: 80 × 24. Allowed range: 1–1000 for each dimension on resize; zero on create selects the default.
 - The environment inherits the login Shell PATH, sets `TERM=xterm-256color` and `COLORTERM=truecolor`, and merges `env` overrides.
 - `sessionId` is taken from the envelope, then payload fallback, then generated. Supply it explicitly if you want to send `input`/`resize`/`close` without waiting for the creation response.
-- Output is raw bytes encoded with standard Base64, because PTY output may contain arbitrary or invalid UTF-8. Events use channel `terminal`:
-  - `output`: `{"ok": true, "data": "<base64>", "encoding": "base64"}`;
-  - `exit`: `{"ok": true, "exitCode": 130, "signal": "interrupt"}`.
+- Output is raw bytes carried directly in the typed msgp `data` field; there is no Base64 step. Events use channel `terminal`:
+  - `output`: typed msgp with `ok`, `data` (raw bytes) and `encoding: "binary"`;
+  - `exit`: typed msgp with `ok`, `exitCode` and `signal`.
 - Terminal actions for a session are processed in arrival order when `sessionId` is supplied in the envelope.
-- Closing the WebSocket closes all PTY sessions and reaps their process groups.
+- Closing the QUIC connection detaches the PTY sessions; they remain for the resume window so a reconnecting client can reattach. Explicit close, resume timeout expiry or agent shutdown closes the PTY and reaps its process group.
 
 ### `task` channel
+
+This channel uses typed msgp payloads. The tables below describe field structure in JSON form for readability; they do not represent the wire encoding.
 
 | Action | Payload | Result |
 | --- | --- | --- |
@@ -536,20 +532,43 @@ Details:
 
 Details:
 
-- The task is started in its own process group. `cancel`, `close` of the connection and agent shutdown signal the entire group, so build tools and Shell children are included.
+- The task is started in its own process group. `cancel`, resume-timeout expiry and agent shutdown signal the entire group, so build tools and Shell children are included. A transport disconnect alone does not cancel the task.
 - `stdin` is `/dev/null`; use `terminal` for interactive programs.
 - `cwd` defaults to `workspaceRoot` when supplied, otherwise the home directory. Absolute `cwd` outside the workspace is allowed because task/terminal commands are inherently unsandboxed.
 - Direct-mode executables without a slash are resolved through the login Shell PATH. `env` overrides are merged after PATH setup.
-- Output events use channel `task`, action `output`, with `stream` (`stdout` or `stderr`), `data` (Base64) and `encoding: "base64"`.
+- Output events use channel `task`, action `output`, with a typed msgp payload containing `stream` (`stdout` or `stderr`), `data` (raw bytes) and `encoding: "binary"`.
 - The final event is `task` / `exit` with `{"ok": true, "exitCode": N, "signal": "..."}`. A process terminated by a signal reports `128 + signal`; `signal` is set in that case. Output for both streams is drained before `exit` is emitted (bounded wait, then pipes are closed).
 - `run` / `exec` acknowledge the spawn immediately; clients must watch events to learn the final exit code.
 - Per-session task actions are processed in order, so `run` followed by `cancel` preserves the intended ordering.
 
+### `forward` channel
+
+Port forwarding lets a client connect its local TCP listener to a target reachable by the agent. Targets must pass the allowlist: loopback targets are allowed by default; `forward_allow_hosts` adds hosts and `"*"` allows any host.
+
+| Action | Payload | Result |
+| --- | --- | --- |
+| `open` | `{"host": "127.0.0.1", "port": 8080}` | `{"ok": true, "tunnelId": "..."}` |
+| `close` | `{"tunnelId": "..."}` | Removes the tunnel. |
+| `list` | `{}` | Lists tunnels on this connection. |
+
+For each local TCP connection the client opens a new QUIC bidirectional stream whose first message is `forward/connect` with `sessionId` set to the tunnel id. After the server acknowledges it, the stream switches to `data` and `tunnelEnd` binary frames bridged to the target TCP connection. QUIC stream flow control applies.
+
+Go/Go Mobile SDK:
+
+```go
+forward, err := session.ForwardTCP("127.0.0.1", 8080, "127.0.0.1", 0)
+if err != nil { return err }
+defer forward.Close()
+fmt.Println(forward.LocalAddress())
+```
+
+`ForwardTCP` returns a `Forward` with `LocalAddress()`, `LocalPort()` and `Close()`. The local listener defaults to loopback; when binding another address, evaluate the network exposure.
+
 ## Go Mobile client SDK
 
-The public `agent/` package is a Go client for the daemon, designed for binding with Go Mobile. `make client` builds it into `dist/FoxEditorAgent.xcframework` with iOS device, iOS simulator and macOS slices. The SDK implements authenticated discovery, certificate pinning, token authentication, request/response correlation and ordered event dispatch, and exposes typed methods for all six channels.
+The public `agent/` package is a Go client for the daemon, designed for binding with Go Mobile. `make client` builds it into `dist/FoxEditorAgent.xcframework` with iOS device, iOS simulator and macOS slices. The SDK implements mDNS discovery, QUIC/TLS with mutual token authentication, optional certificate pinning, request/response correlation and ordered event dispatch, and exposes typed methods for all seven channels, including port forwarding.
 
-Building the client requires macOS with a full Xcode installation and Go 1.26 or newer for the `mobilebuild/` module; the daemon and root module still build with Go 1.23. Install the matching Go Mobile tools once and build:
+Building the client requires macOS with a full Xcode installation and Go 1.26 or newer for the `mobilebuild/` module; the daemon and root module build with Go 1.26. Install the matching Go Mobile tools once and build:
 
 ```bash
 make client-tools   # install gomobile/gobind matching mobilebuild/go.mod
@@ -616,10 +635,10 @@ func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
 }
 ```
 
-- Connect to another machine with `try client.discoverServers(0, timeoutMilliseconds: 3000)` and `try client.connect(server, handler: events)`. The token is required for discovery and is never sent over UDP; `connect` uses `wss://` and pins the discovered fingerprint. A non-loopback endpoint without a fingerprint is rejected.
+- Connect to another machine with `try client.discoverServers(0, timeoutMilliseconds: 3000)` and `try client.connect(server, handler: events)`. Discovery uses mDNS and does not carry the token; `connect` uses QUIC/TLS and performs the mutual token handshake. A fingerprint in TXT pins the certificate; without one, the token handshake still authenticates the peer.
 - Network calls block the calling thread, so call them off the main thread. Event callbacks run on a background goroutine and are serialized; dispatch UI work to the main queue. Callbacks may call `Session` methods, including `close()`.
 - `OnClosed` is only for unexpected disconnects; an explicit `session.close()` does not call it. A session is single-use; a `Client` can create multiple sessions.
-- Typed methods bridge protocol failures to `NSError` whose message is `"<code>: <message>"`. Use `session.request(_:)` when the app needs `Response.errorCode` directly.
+- Typed methods bridge protocol failures to `NSError` whose message is `"<code>: <message>"`. The stable code is the prefix before the first `": "`; parse it when the app needs the exact code without depending on the full message.
 - Add `NSLocalNetworkUsageDescription` for iOS and LAN use on macOS, and enable the `com.apple.security.network.client` entitlement for a sandboxed macOS app.
 
 The full Swift API, discovery/TLS flow, error handling, callback rules and platform notes are in the [Go Mobile client SDK guide](docs/client.md). Package setup is covered in the [Swift Package guide](docs/swift-package.md).
@@ -780,7 +799,7 @@ curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/script
 - `--binary <path|url>`, `--from-source` and `--release` skip the method prompt. `FOXEDITOR_AGENT_BINARY` and `FOXEDITOR_AGENT_RELEASE_URL` also select an implicit method.
 - Without a terminal, the script automatically uses `dist/foxeditor-agent-<platform>` when it runs from a checkout that has one; otherwise it uses the latest release.
 - For the prebuilt-binary choice, the interactive prompt accepts a local path or an HTTP(S) URL. If `dist/foxeditor-agent-<platform>` or `bin/foxeditor-agent` exists in the current checkout, it is offered as the default.
-- Source builds use the local checkout when `go.mod` is present; otherwise the script clones `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Go 1.23+ and git (for cloning) are required.
+- Source builds use the local checkout when `go.mod` is present; otherwise the script clones `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Go 1.26+ and git (for cloning) are required.
 
 Options: `--lang <en|zh>`, `--binary <path|url>`, `--prefix <dir>`, `--service`, `--no-service`, `--from-source`, `--release`, `--force` (release method), and `-h/--help`.
 
@@ -790,7 +809,7 @@ Install method details:
 
 1. Local dist binary: when the script runs from a checkout with `dist/foxeditor-agent-<platform>` (for example after `make dist`), that binary is used automatically for non-interactive runs and is the default method in interactive runs. `--release` forces the latest release instead.
 2. `--binary <path|url>`: install the supplied prebuilt binary (always replaces the current one). An HTTP(S) URL is downloaded; a gzip tar archive is extracted and its root `foxeditor-agent` executable is installed. `FOXEDITOR_AGENT_SHA256` can verify the downloaded file.
-3. `--from-source`: build the local checkout when it contains `go.mod`; otherwise clone `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Requires Go 1.23+ and git for cloning; version comes from `FOXEDITOR_AGENT_VERSION` (default `0.1.0`).
+3. `--from-source`: build the local checkout when it contains `go.mod`; otherwise clone `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Requires Go 1.26+ and git for cloning; version comes from `FOXEDITOR_AGENT_VERSION` (default `0.1.0`).
 4. `FOXEDITOR_AGENT_BINARY`: prebuilt binary path or URL, used when no method flag is given.
 5. Release download: `FOXEDITOR_AGENT_RELEASE_URL` when set, otherwise the official `https://github.com/foxterm/foxeditor-agent/releases/latest/download` directory.
 
@@ -871,8 +890,8 @@ The test suite is self-contained and does not require network access. It uses te
 - LSP `Content-Length` parsing, malformed headers, process pooling through a fake LSP test binary, resolver priority (config → managed → login PATH), archive extraction safety and installer metadata.
 - PTY I/O, resize, close behavior and exit codes.
 - Task streaming, environment handling, direct/shell modes and process-group cancellation.
-- LAN TLS identity generation/pinning, discovery MAC/tamper checks, UDP discovery client/server behavior and the TLS LAN listener.
-- WebSocket auth lockout, handshake, fs watch events, task/terminal streaming, LSP framing round-trip via `/bin/cat`, feature switches, unknown channels and graceful shutdown.
+- TLS identity generation/pinning, mutual token handshake, wrong-token rejection, QUIC stream isolation and mDNS advertisement/browsing (including shared port 5353 verification).
+- QUIC authentication, fs watch events, task/terminal streaming, LSP framing round-trip via `/bin/cat`, feature switches, unknown channels and graceful shutdown.
 - Go Mobile client integration: loopback and discovered LAN connections, certificate pinning, typed channel methods, ordered events, unexpected disconnects, callback reentrancy and request timeouts.
 - launchd plist XML (`plutil -lint` when available), systemd unit generation and service-state helpers.
 
@@ -895,7 +914,7 @@ foxeditor-agent/
 ├── cmd/agent/main_test.go
 ├── internal/config/config.go       # config persistence, token generation, feature switches
 ├── internal/config/config_test.go
-├── internal/protocol/envelope.go   # unified JSON envelope and helper types
+├── internal/protocol/envelope.go   # msgp wire envelope and helper types
 ├── internal/protocol/errors.go     # centralized error codes, categories and English defaults
 ├── internal/protocol/envelope_test.go
 ├── internal/protocol/errors_test.go
@@ -914,15 +933,11 @@ foxeditor-agent/
 ├── internal/task/runner_test.go
 ├── internal/service/daemon.go      # launchd/systemd service management
 ├── internal/service/daemon_test.go
-├── internal/server/ws_server.go    # HTTP/WS, auth limiter, client lifecycle, routing
+├── internal/server/server.go       # QUIC service, stream lifecycle, event routing and connection resources
 ├── internal/server/handlers.go     # channel handlers
 ├── internal/server/server_test.go
-├── internal/lan/identity.go        # self-signed LAN TLS identity, certificate generation and fingerprint
+├── internal/lan/identity.go        # self-signed TLS identity, certificate generation and fingerprint
 ├── internal/lan/identity_test.go
-├── internal/discovery/protocol.go  # UDP discovery packet format and HMAC keys
-├── internal/discovery/server.go    # authenticated UDP discovery responder
-├── internal/discovery/client.go    # discovery query client and verified results
-├── internal/discovery/discovery_test.go
 ├── Makefile
 ├── Package.swift                   # Swift Package Manager manifest (checked-in XCFramework binary target)
 ├── dist/FoxEditorAgent.xcframework  # checked-in SwiftPM binary target (rebuilt with make client)
@@ -933,7 +948,7 @@ foxeditor-agent/
 └── .gitignore
 ```
 
-The extra modules beyond the original ten-file layout (`shellenv`, `server/handlers.go`, `lsp/doctor.go`, `lan`, `discovery`, tests) keep the connection lifecycle separate from channel-specific request parsing, LAN TLS and UDP discovery, and share the shell discovery logic between installers, tasks and diagnostics. The `agent/` package and `mobilebuild/` module add the Go Mobile client without changing the daemon's Go 1.23 root module.
+`internal/transport` owns QUIC/TLS/token framing, `internal/auth` owns proof computation, `internal/mdns` owns DNS-SD advertisement and browsing, and `internal/server` owns connection resources, event routing and channel dispatch. `agent/` and `mobilebuild/` provide the Go Mobile client.
 
 ## Troubleshooting
 
@@ -941,13 +956,13 @@ The extra modules beyond the original ten-file layout (`shellenv`, `server/handl
 - **Tools not found when launched as a service**: verify the login Shell PATH with `doctor`. nvm/Homebrew PATH entries usually live in interactive startup files; the agent loads them through `-ilc`. Check the `Shell error` field if the query fails.
 - **Language server uses the wrong binary**: user `lsp` overrides take priority; inspect `source` in the start result. Remove or correct the override, or provide explicit `args`.
 - **Authentication loop / 429**: five failures lock the peer IP for 60 seconds. Wait for `Retry-After`. The limiter uses the TCP peer IP, not proxy headers.
-- **Remote connection impossible**: the local listener only accepts loopback connections. Use `foxeditor-agent discover` and connect to the verified `wss://` endpoint, or use an SSH tunnel (for example `ssh -L 58920:127.0.0.1:58920 user@host`).
-- **LAN discovery finds nothing**: confirm `lan.enabled` and `lan.discovery_enabled` are true, allow UDP 58920 and TCP 58921 through the firewall, and run `discover` on the same subnet. Clients without `agent.json` need `--token`.
+- **Remote connection impossible**: the local listener only accepts loopback addresses. Use a fixed `lan.port` (for NAT/firewall) or `foxeditor-agent discover` for the random port; when UDP is unavailable use a VPN, leased line or SSH port forwarding.
+- **LAN discovery finds nothing**: confirm `lan.enabled` and `mdns.enabled` are true, allow UDP 5353 multicast and the actual QUIC UDP port through the firewall, and run `discover` on the same subnet. If the system mDNS daemon owns 5353 exclusively and sharing fails, use a fixed port with a manual endpoint.
 - **TLS certificate errors on LAN**: the LAN certificate is self-signed and not trusted by system roots; clients must pin the SHA-256 fingerprint returned by authenticated discovery.
 - **macOS service fails to start**: run `foxeditor-agent service install` without `sudo`, make sure you are logged into the GUI session, and inspect `~/.foxeditor/logs/agent.err.log`.
 - **Linux service fails to start**: run `sudo journalctl -u foxeditor-agent -n 100 --no-pager`; make sure the binary path in the unit still exists and the invoking user has access to it.
 - **clangd on arm64**: official upstream archives are x86_64-only. Install Xcode Command Line Tools or `brew install llvm` on macOS; install `clangd` with your package manager on Linux. `lsp install cpp` detects and wraps the available binary.
-- **Token rotated while the agent is running**: restart the agent; the process keeps using the token loaded at startup.
+- **Token rotated while the agent is running**: the agent reloads the new token from `agent.json` and closes sessions authenticated with the old token. Existing client Sessions receive `OnClosed` (they do not reconnect with an invalidated token); create a new Session with the new token.
 - **Filesystem operation rejected with `outside_workspace`**: a symlink or `..` component resolves outside the requested workspace. Choose the correct workspace root or use a path inside it.
 
 ## License

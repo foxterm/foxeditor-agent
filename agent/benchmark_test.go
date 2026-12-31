@@ -2,9 +2,9 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,19 +16,28 @@ import (
 
 // benchmarkSession starts an in-process agent and returns an authenticated
 // loopback session. The server runs inside the benchmark process, so results
-// include both sides of the protocol and the loopback WebSocket transport.
+// include both sides of the protocol and the loopback QUIC transport.
 func benchmarkSession(b *testing.B) *Session {
 	b.Helper()
 	cfg := clientTestConfig()
-	service, err := server.New(cfg, server.Options{Version: "benchmark", LSPRoot: b.TempDir()})
+	cfg.Port = freeUDPPort(b)
+	cfg.LAN.Enabled = false
+	service, err := server.New(cfg, server.Options{Version: "benchmark", LSPRoot: b.TempDir(), TLSDir: b.TempDir()})
 	if err != nil {
 		b.Fatalf("server.New: %v", err)
 	}
-	ts := httptest.NewServer(service.Handler())
-	b.Cleanup(ts.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := service.Start(ctx); err != nil {
+		cancel()
+		b.Fatalf("server.Start: %v", err)
+	}
+	b.Cleanup(func() {
+		cancel()
+		service.Stop()
+	})
 
 	client := NewClient(clientTestToken)
-	session, err := client.ConnectEndpoint("127.0.0.1", portFromURL(b, ts.URL), "", nil)
+	session, err := client.ConnectLocal(cfg.Port, nil)
 	if err != nil {
 		b.Fatalf("ConnectEndpoint: %v", err)
 	}
@@ -51,7 +60,7 @@ func BenchmarkPingLoopback(b *testing.B) {
 }
 
 // BenchmarkReadFile1MiB measures a 1 MiB text payload from the server through
-// Base64, WebSocket, response decoding and client-side decoding.
+// Typed msgp payload decoding and client-side decoding.
 func BenchmarkReadFile1MiB(b *testing.B) {
 	const size = 1 << 20
 	session := benchmarkSession(b)
@@ -133,23 +142,28 @@ func BenchmarkEventQueuePushPop(b *testing.B) {
 	}
 }
 
-// BenchmarkTypedRequestEncoding isolates encoding a typed payload directly
-// into the request envelope.
+// BenchmarkTypedRequestEncoding isolates encoding a typed payload into the
+// msgp binary envelope.
 func BenchmarkTypedRequestEncoding(b *testing.B) {
-	envelope := requestEnvelope{
+	payload, err := json.Marshal(struct {
+		Path     string `json:"path"`
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}{Path: "bench.txt", Content: strings.Repeat("abcdefgh", 128), Encoding: "utf8"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	message := protocol.Message{
+		Type:    protocol.MessageTypeRequest,
 		ID:      "benchmark-request",
 		Channel: protocol.ChannelFS,
 		Action:  "write",
-		Payload: struct {
-			Path     string `json:"path"`
-			Content  string `json:"content"`
-			Encoding string `json:"encoding"`
-		}{Path: "bench.txt", Content: strings.Repeat("abcdefgh", 128), Encoding: "utf8"},
+		Payload: payload,
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for index := 0; index < b.N; index++ {
-		if _, err := json.Marshal(envelope); err != nil {
+		if _, err := message.MarshalMsg(nil); err != nil {
 			b.Fatal(err)
 		}
 	}

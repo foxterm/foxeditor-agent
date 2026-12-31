@@ -126,10 +126,6 @@ func TestClientDefaultsAndValidation(t *testing.T) {
 	if _, err := client.ConnectLocal(0, nil); err == nil {
 		t.Fatalf("connect with an empty token should fail before dialing")
 	}
-	if _, err := client.ConnectEndpoint("192.0.2.10", 58921, "", nil); err == nil ||
-		!strings.Contains(err.Error(), "TLS certificate fingerprint") {
-		t.Fatalf("non-loopback endpoint without a fingerprint should fail, got %v", err)
-	}
 	if _, err := client.ConnectEndpoint("192.0.2.10", 58921, "abc", nil); err == nil ||
 		!strings.Contains(err.Error(), "64-character") {
 		t.Fatalf("an invalid fingerprint should fail, got %v", err)

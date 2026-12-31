@@ -1,8 +1,8 @@
 // Package lsp implements the process pool. Each session owns an independent
 // LSP stdio subprocess, so different workspaces and languages can run in
-// parallel over the same connection; all messages are forwarded over the
-// WebSocket as raw JSON-RPC payloads, and the process side reads and writes
-// strictly as Content-Length frames.
+// parallel over the same agent; all messages are forwarded over QUIC streams
+// as raw JSON-RPC payloads, and the process side reads and writes strictly as
+// Content-Length frames.
 package lsp
 
 import (
@@ -295,7 +295,7 @@ type Event struct {
 	Error         string
 }
 
-// Pool manages all LSP subprocesses on a single WebSocket connection.
+// Pool manages LSP subprocesses shared by all connections of one server.
 type Pool struct {
 	resolver *Resolver
 	emit     func(Event)

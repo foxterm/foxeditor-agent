@@ -13,6 +13,7 @@
 
 @class FoxEditorAgentClient;
 @class FoxEditorAgentDoctorReport;
+@class FoxEditorAgentDoctorToolInfo;
 @class FoxEditorAgentEnvironment;
 @class FoxEditorAgentEvent;
 @class FoxEditorAgentFSChange;
@@ -22,6 +23,7 @@
 @class FoxEditorAgentFSWatchResult;
 @class FoxEditorAgentFSWriteResult;
 @class FoxEditorAgentFeatureSet;
+@class FoxEditorAgentForward;
 @class FoxEditorAgentHostInfo;
 @class FoxEditorAgentInstallResult;
 @class FoxEditorAgentInstallerLanguage;
@@ -31,8 +33,6 @@
 @class FoxEditorAgentLSPStartResult;
 @class FoxEditorAgentPingResult;
 @class FoxEditorAgentProtocolError;
-@class FoxEditorAgentRequestOptions;
-@class FoxEditorAgentResponse;
 @class FoxEditorAgentServer;
 @class FoxEditorAgentServerList;
 @class FoxEditorAgentSession;
@@ -75,60 +75,52 @@ the access token changes.
  * NewClient creates a client using the supplied access token.
 
 An empty token is accepted so that a Swift initializer can always be
-generated, but discovery and connection methods return an unauthorized error
-when no token is available.
+generated, but connection methods return an unauthorized error when no token
+is available. Discovery does not require the token because mDNS is public.
  */
 - (nullable instancetype)init:(NSString* _Nullable)token;
 /**
- * Connect opens an authenticated WebSocket connection to a discovered or
-manually configured server.
-
-The connection uses wss:// with certificate fingerprint pinning when
-server.Fingerprint is set. An empty fingerprint selects plain ws:// and is
-accepted only for loopback addresses. The handler may be nil; when it is
-non-nil, it receives events until the session closes.
+ * Connect opens an authenticated QUIC connection to a discovered or manually
+configured server. When server.Fingerprint is set the TLS certificate is
+pinned to that SHA-256 fingerprint; otherwise the token challenge-response is
+the trust anchor and the self-signed certificate is accepted only for that
+connection. The handler may be nil.
  */
 - (FoxEditorAgentSession* _Nullable)connect:(FoxEditorAgentServer* _Nullable)server handler:(id<FoxEditorAgentEventHandler> _Nullable)handler error:(NSError* _Nullable* _Nullable)error;
 /**
  * ConnectEndpoint opens an authenticated connection to an explicit endpoint.
 
-When fingerprint is non-empty, the client connects with wss:// and accepts
-the TLS certificate only if its SHA-256 fingerprint matches. Colons and
-whitespace in the fingerprint are ignored. When fingerprint is empty, the
-client connects with plain ws:// and only allows loopback host addresses.
+When fingerprint is non-empty, it is the lowercase or colon-separated
+SHA-256 certificate fingerprint to pin. An empty fingerprint uses the token
+handshake as the trust anchor. The host must be a DNS name or IP address.
  */
 - (FoxEditorAgentSession* _Nullable)connectEndpoint:(NSString* _Nullable)host port:(long)port fingerprint:(NSString* _Nullable)fingerprint handler:(id<FoxEditorAgentEventHandler> _Nullable)handler error:(NSError* _Nullable* _Nullable)error;
 /**
- * ConnectLocal opens an authenticated plain ws:// connection to 127.0.0.1.
+ * ConnectLocal opens an authenticated QUIC connection to 127.0.0.1.
 
-A port of zero or less uses 58920. This is the normal path for an editor on
-the same machine as the agent. The handler may be nil.
+A port of zero or less uses 58920. The local listener is always TLS and
+token-authenticated; there is no plaintext local exception.
  */
 - (FoxEditorAgentSession* _Nullable)connectLocal:(long)port handler:(id<FoxEditorAgentEventHandler> _Nullable)handler error:(NSError* _Nullable* _Nullable)error;
 /**
- * DiscoverServers sends token-authenticated UDP discovery queries and returns
-the verified LAN agents that answered.
-
-A discoveryPort of zero uses 58920; a timeoutMilliseconds of zero or less
-uses 3000. Discovery requires an access token because both the query and the
-response are authenticated with token-derived HMAC keys. The token itself is
-never sent over UDP. The server's TLS port and certificate fingerprint are
-included in each returned Server.
+ * DiscoverServers browses the LAN with mDNS/DNS-SD and returns the advertised
+agents. discoveryPort is the mDNS port (zero uses 5353). A non-positive
+timeout uses 3000 milliseconds. The access token is not required for
+discovery and is never sent in mDNS packets.
  */
 - (FoxEditorAgentServerList* _Nullable)discoverServers:(long)discoveryPort timeoutMilliseconds:(long)timeoutMilliseconds error:(NSError* _Nullable* _Nullable)error;
 /**
  * SetConnectTimeoutMilliseconds configures the timeout used by Connect for the
-TCP connection, WebSocket handshake and initial system/ready event.
+QUIC handshake, token proof and initial system/ready event.
 
 A non-positive value restores the default of 10000 milliseconds. The setting
-applies to subsequent connections only; existing sessions keep the timeout
-that was active when they were created.
+applies to subsequent connections only.
  */
 - (void)setConnectTimeoutMilliseconds:(long)milliseconds;
 @end
 
 /**
- * DoctorReport contains the raw environment diagnostics returned by Doctor.
+ * DoctorReport contains the environment diagnostics returned by Doctor.
  */
 @interface FoxEditorAgentDoctorReport : NSObject <goSeqRefInterface> {
 }
@@ -137,9 +129,84 @@ that was active when they were created.
 - (nonnull instancetype)initWithRef:(_Nonnull id)ref;
 - (nonnull instancetype)init;
 /**
- * PayloadJSON is the complete report exactly as returned by the agent.
+ * GeneratedAt is the report time in RFC 3339 format.
  */
-@property (nonatomic) NSString* _Nonnull payloadJSON;
+@property (nonatomic) NSString* _Nonnull generatedAt;
+/**
+ * ProtocolVersion is the agent protocol version.
+ */
+@property (nonatomic) NSString* _Nonnull protocolVersion;
+/**
+ * AgentVersion is the agent build version.
+ */
+@property (nonatomic) NSString* _Nonnull agentVersion;
+/**
+ * OS and Arch describe the agent platform.
+ */
+@property (nonatomic) NSString* _Nonnull os;
+@property (nonatomic) NSString* _Nonnull arch;
+/**
+ * Hostname is the agent host name.
+ */
+@property (nonatomic) NSString* _Nonnull hostname;
+/**
+ * Shell, ShellName and LoginPath describe the login shell environment.
+ */
+@property (nonatomic) NSString* _Nonnull shell;
+@property (nonatomic) NSString* _Nonnull shellName;
+@property (nonatomic) NSString* _Nonnull loginPath;
+/**
+ * ShellError is set when detecting the login shell environment failed.
+ */
+@property (nonatomic) NSString* _Nonnull shellError;
+/**
+ * LSPAt returns a copy of the language server status at index, or nil when out
+of range.
+ */
+- (FoxEditorAgentInstallerLanguage* _Nullable)lspAt:(long)index;
+/**
+ * LSPCount returns the number of language server statuses.
+ */
+- (long)lspCount;
+/**
+ * ToolAt returns a copy of the tool at index, or nil when out of range.
+ */
+- (FoxEditorAgentDoctorToolInfo* _Nullable)toolAt:(long)index;
+/**
+ * ToolCount returns the number of detected tools.
+ */
+- (long)toolCount;
+@end
+
+/**
+ * DoctorToolInfo describes one development tool detected by Doctor.
+ */
+@interface FoxEditorAgentDoctorToolInfo : NSObject <goSeqRefInterface> {
+}
+@property(strong, readonly) _Nonnull id _ref;
+
+- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
+- (nonnull instancetype)init;
+/**
+ * Name is the tool name, such as go or node.
+ */
+@property (nonatomic) NSString* _Nonnull name;
+/**
+ * Available reports whether the tool was found.
+ */
+@property (nonatomic) BOOL available;
+/**
+ * Path is the resolved executable path.
+ */
+@property (nonatomic) NSString* _Nonnull path;
+/**
+ * Version is the parsed tool version.
+ */
+@property (nonatomic) NSString* _Nonnull version;
+/**
+ * Error is set when probing the tool failed.
+ */
+@property (nonatomic) NSString* _Nonnull error;
 @end
 
 /**
@@ -179,8 +246,9 @@ FoxEditorAgentEnvironment()).
  * Event is a server-initiated message delivered to an EventHandler.
 
 Envelope fields are populated for every event. The typed fields below are
-populated for the known agent events. PayloadJSON always contains the exact
-payload, so callers can decode fields that are not exposed by this struct.
+populated for the known agent events. PayloadJSON contains the raw JSON-RPC
+payload for lsp/message events; typed msgp events populate the typed fields
+and leave PayloadJSON empty.
 
 LSP message events (channel lsp, action message) carry an arbitrary JSON-RPC
 message in PayloadJSON. Their payload is intentionally not interpreted, so
@@ -193,7 +261,7 @@ OK, ErrorCode and the other typed fields are not meaningful for those events.
 - (nonnull instancetype)initWithRef:(_Nonnull id)ref;
 - (nonnull instancetype)init;
 /**
- * Channel is one of system, fs, lsp, installer, terminal or task.
+ * Channel is one of system, fs, lsp, installer, terminal, task or forward.
  */
 @property (nonatomic) NSString* _Nonnull channel;
 /**
@@ -213,7 +281,14 @@ OK, ErrorCode and the other typed fields are not meaningful for those events.
  */
 @property (nonatomic) NSString* _Nonnull workspaceRoot;
 /**
- * PayloadJSON is the exact JSON payload of the event.
+ * Seq is the per-session event sequence number. It increases across
+reconnects and can be used to deduplicate replayed events. Control events
+that do not belong to a logical session use zero.
+ */
+@property (nonatomic) int64_t seq;
+/**
+ * PayloadJSON is the raw JSON-RPC payload for lsp/message events; it is
+empty for typed msgp events.
  */
 @property (nonatomic) NSString* _Nonnull payloadJSON;
 /**
@@ -506,10 +581,39 @@ by "|".
  * Task indicates the streaming command channel.
  */
 @property (nonatomic) BOOL task;
+/**
+ * Forward indicates the TCP port-forwarding channel.
+ */
+@property (nonatomic) BOOL forward;
 @end
 
 /**
- * HostInfo describes the agent host that answered a WebSocket connection.
+ * Forward is a local TCP listener whose connections are tunnelled through the
+QUIC session to a target reachable by the agent.
+ */
+@interface FoxEditorAgentForward : NSObject <goSeqRefInterface> {
+}
+@property(strong, readonly) _Nonnull id _ref;
+
+- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
+- (nonnull instancetype)init;
+/**
+ * Close stops accepting local connections, closes active local connections and
+asks the agent to remove the tunnel. It is idempotent.
+ */
+- (BOOL)close:(NSError* _Nullable* _Nullable)error;
+/**
+ * LocalAddress returns the listener address, for example 127.0.0.1:51234.
+ */
+- (NSString* _Nonnull)localAddress;
+/**
+ * LocalPort returns the actual local TCP port.
+ */
+- (long)localPort;
+@end
+
+/**
+ * HostInfo describes the agent host that answered a QUIC connection.
 
 The same fields are returned in the initial system/ready event, in
 system/info responses and in system/auth responses.
@@ -529,7 +633,7 @@ system/info responses and in system/auth responses.
  */
 @property (nonatomic) NSString* _Nonnull agentVersion;
 /**
- * ProtocolVersion is the WebSocket protocol version, currently "1.0".
+ * ProtocolVersion is the channel protocol version, currently "1.0".
  */
 @property (nonatomic) NSString* _Nonnull protocolVersion;
 /**
@@ -813,99 +917,12 @@ NSError.
 @end
 
 /**
- * RequestOptions describes an arbitrary request envelope.
-
-Channel and Action are required. PayloadJSON must be valid JSON and defaults
-to {} when empty. SessionID, Language and WorkspaceRoot are optional
-top-level fields documented by the agent's WebSocket protocol.
- */
-@interface FoxEditorAgentRequestOptions : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * Channel is one of system, fs, lsp, installer, terminal or task.
- */
-@property (nonatomic) NSString* _Nonnull channel;
-/**
- * Action is the channel-specific action name.
- */
-@property (nonatomic) NSString* _Nonnull action;
-/**
- * SessionID is the optional session id for session-scoped operations.
- */
-@property (nonatomic) NSString* _Nonnull sessionID;
-/**
- * Language is the optional language identifier for LSP and installer actions.
- */
-@property (nonatomic) NSString* _Nonnull language;
-/**
- * WorkspaceRoot is the optional workspace root for filesystem, LSP, terminal
-and task actions.
- */
-@property (nonatomic) NSString* _Nonnull workspaceRoot;
-/**
- * PayloadJSON is the channel-specific JSON payload. Empty means {}.
- */
-@property (nonatomic) NSString* _Nonnull payloadJSON;
-@end
-
-/**
- * Response is the raw result of Session.Request.
-
-OK, ErrorCode and ErrorMessage describe the protocol-level result. A response
-with OK=false is not treated as a transport error by Request; the caller can
-inspect the stable code. Typed Session methods convert that condition into a
-ProtocolError.
- */
-@interface FoxEditorAgentResponse : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * RequestID is the id echoed by the agent.
- */
-@property (nonatomic) NSString* _Nonnull requestID;
-/**
- * Channel is the channel echoed by the agent.
- */
-@property (nonatomic) NSString* _Nonnull channel;
-/**
- * Action is the action echoed by the agent.
- */
-@property (nonatomic) NSString* _Nonnull action;
-/**
- * SessionID is the session id echoed by the agent, when present.
- */
-@property (nonatomic) NSString* _Nonnull sessionID;
-/**
- * OK is true when the agent accepted the request.
- */
-@property (nonatomic) BOOL ok;
-/**
- * ErrorCode is the stable error code when OK is false.
- */
-@property (nonatomic) NSString* _Nonnull errorCode;
-/**
- * ErrorMessage is the human-readable error detail when OK is false.
- */
-@property (nonatomic) NSString* _Nonnull errorMessage;
-/**
- * PayloadJSON is the exact JSON payload returned by the agent.
- */
-@property (nonatomic) NSString* _Nonnull payloadJSON;
-@end
-
-/**
  * Server describes a discovered or manually configured agent endpoint.
 
 Address, Port and Fingerprint are sufficient for Client.Connect. Hostname and
 Version are informational and are filled for discovered servers. An empty
-Fingerprint selects plain ws:// and is only allowed for loopback addresses.
+Fingerprint relies on token authentication alone; a pinned fingerprint is
+recommended for LAN endpoints.
  */
 @interface FoxEditorAgentServer : NSObject <goSeqRefInterface> {
 }
@@ -918,8 +935,9 @@ Fingerprint selects plain ws:// and is only allowed for loopback addresses.
  */
 @property (nonatomic) NSString* _Nonnull address;
 /**
- * Port is the WebSocket port. For LAN agents this is the TLS port (58921 by
-default); for a local agent it is the loopback port (58920 by default).
+ * Port is the QUIC port. For LAN agents it is the TLS port published by
+mDNS (random unless lan.port is fixed); for a local agent it is the
+loopback port (58920 by default).
  */
 @property (nonatomic) long port;
 /**
@@ -957,12 +975,14 @@ be passed with or without colon separators; the client normalizes it.
 @end
 
 /**
- * Session is an authenticated WebSocket connection to one agent.
+ * Session is an authenticated QUIC connection to one agent.
 
-A Session is single-use and is created by Client.Connect. Call Close when the
-connection is no longer needed. Server-initiated events are delivered to the
-EventHandler supplied to Connect; the initial system/ready event is consumed
-by Connect and exposed through Host.
+A Session is created by Client.Connect and remains the same logical handle
+across automatic transport reconnects; terminal, LSP, task, watch and
+installer sessions are reattached and buffered events are replayed. Call
+Close when the session is no longer needed. Server-initiated events are
+delivered to the EventHandler supplied to Connect; the initial system/ready
+event is consumed by Connect and exposed through Host.
 
 Methods are safe for concurrent calls. Callbacks run on a separate goroutine
 and are serialized in arrival order.
@@ -985,7 +1005,6 @@ event reports the final result.
 Close is idempotent and safe to call from inside an EventHandler callback.
 It does not wait for the callback dispatcher, so an in-progress callback may
 return after Close finishes. OnClosed is not invoked for an explicit Close.
-Queued events that have not yet been delivered are discarded.
  */
 - (BOOL)close:(NSError* _Nullable* _Nullable)error;
 /**
@@ -1008,10 +1027,7 @@ workspace root itself cannot be deleted; directories require recursive=true.
  */
 - (BOOL)delete:(NSString* _Nullable)workspaceRoot path:(NSString* _Nullable)path recursive:(BOOL)recursive error:(NSError* _Nullable* _Nullable)error;
 /**
- * Doctor requests the agent doctor report and returns its raw payload JSON.
-
-The report is large and evolves with the agent; the raw JSON keeps this API
-stable while allowing Swift or Go callers to decode the fields they need.
+ * Doctor requests the agent environment diagnostics report.
  */
 - (FoxEditorAgentDoctorReport* _Nullable)doctor:(NSError* _Nullable* _Nullable)error;
 /**
@@ -1019,8 +1035,18 @@ stable while allowing Swift or Go callers to decode the fields they need.
  */
 - (FoxEditorAgentFeatureSet* _Nullable)features:(NSError* _Nullable* _Nullable)error;
 /**
- * Host returns the host information received in the initial system/ready event.
-It returns nil before the connection is ready or after a failed connect.
+ * ForwardTCP opens a tunnel on the agent and starts a local TCP listener.
+
+remoteHost and remotePort name the target as seen from the agent. An empty
+remoteHost means 127.0.0.1. localHost defaults to 127.0.0.1; localPort zero
+asks the operating system for a free port. The agent's forward allowlist is
+enforced before the tunnel is created.
+ */
+- (FoxEditorAgentForward* _Nullable)forwardTCP:(NSString* _Nullable)remoteHost remotePort:(long)remotePort localHost:(NSString* _Nullable)localHost localPort:(long)localPort error:(NSError* _Nullable* _Nullable)error;
+/**
+ * Host returns the host information received in the initial system/ready
+event. It returns nil before the connection is ready or after a failed
+connect.
  */
 - (FoxEditorAgentHostInfo* _Nullable)host;
 /**
@@ -1040,8 +1066,9 @@ does not include the session id in the final result.
  */
 - (FoxEditorAgentInstallResult* _Nullable)installLanguage:(NSString* _Nullable)language sessionID:(NSString* _Nullable)sessionID error:(NSError* _Nullable* _Nullable)error;
 /**
- * IsClosed reports whether the session connection has ended, either because
-Close was called or because the server closed the connection.
+ * IsClosed reports whether the session has ended because Close was called, the
+server closed the connection deliberately, or the connection could not be
+recovered. It stays false during an automatic reconnect.
  */
 - (BOOL)isClosed;
 /**
@@ -1082,7 +1109,7 @@ every supported language.
  * ReadFile reads a file inside a workspace.
 
 An empty encoding defaults to utf8. Use "base64" for binary content or when
-the file is not valid UTF-8; the returned Content is always decoded bytes.
+the file is not valid UTF-8; the returned Content is always raw bytes.
  */
 - (FoxEditorAgentFSReadResult* _Nullable)readFile:(NSString* _Nullable)workspaceRoot path:(NSString* _Nullable)path encoding:(NSString* _Nullable)encoding error:(NSError* _Nullable* _Nullable)error;
 /**
@@ -1090,17 +1117,6 @@ the file is not valid UTF-8; the returned Content is always decoded bytes.
 overwritten even when overwrite is true.
  */
 - (BOOL)rename:(NSString* _Nullable)workspaceRoot from:(NSString* _Nullable)from to:(NSString* _Nullable)to overwrite:(BOOL)overwrite error:(NSError* _Nullable* _Nullable)error;
-/**
- * Request sends an arbitrary envelope and returns the raw protocol response.
-
-The returned error reports only transport and connection problems. A
-protocol-level failure is reported through Response.OK, Response.ErrorCode
-and Response.ErrorMessage; this method returns nil error alongside that
-response so mobile callers can inspect stable error codes.
-
-Use the typed Session methods for the standard operations.
- */
-- (FoxEditorAgentResponse* _Nullable)request:(FoxEditorAgentRequestOptions* _Nullable)options error:(NSError* _Nullable* _Nullable)error;
 /**
  * ResizeTerminal changes the PTY dimensions. The agent accepts 1 to 1000 for
 each dimension.
@@ -1127,7 +1143,7 @@ The server's byte count acknowledgement is not returned by this method.
 - (BOOL)sendLSPMessage:(NSString* _Nullable)sessionID messageJSON:(NSString* _Nullable)messageJSON error:(NSError* _Nullable* _Nullable)error;
 /**
  * SendTerminalInput writes raw bytes to a terminal session. The bytes are
-transported with Base64 so arbitrary input is preserved.
+carried as a typed msgp binary field.
  */
 - (BOOL)sendTerminalInput:(NSString* _Nullable)sessionID data:(NSData* _Nullable)data error:(NSError* _Nullable* _Nullable)error;
 /**
@@ -1141,13 +1157,7 @@ SendTerminalInput for arbitrary bytes.
 - (FoxEditorAgentServer* _Nullable)server;
 /**
  * SetRequestTimeoutMilliseconds configures the maximum time a request waits for
-its response. A value of zero (the default) means no timeout: the request
-waits until the response arrives or the connection closes.
-
-A timed-out request is removed locally, but the agent may still finish the
-operation and send a late response, which is ignored. Installer operations
-can take several minutes, so keeping the default or using a generous timeout
-is recommended.
+its response. A value of zero (the default) means no timeout.
  */
 - (void)setRequestTimeoutMilliseconds:(long)milliseconds;
 /**
@@ -1182,7 +1192,7 @@ delivered to the EventHandler with Channel fs and Action changed or error.
 /**
  * WriteFile writes binary content to a file inside a workspace.
 
-Content is transported with Base64 so arbitrary bytes survive unchanged.
+Content is transported as raw bytes so arbitrary data survives unchanged.
 Missing parent directories are created by the agent. Existing file
 permission bits are preserved; new files use 0644.
  */
@@ -1462,8 +1472,8 @@ default login-shell arguments; an empty non-nil list means no arguments.
  * NewClient creates a client using the supplied access token.
 
 An empty token is accepted so that a Swift initializer can always be
-generated, but discovery and connection methods return an unauthorized error
-when no token is available.
+generated, but connection methods return an unauthorized error when no token
+is available. Discovery does not require the token because mDNS is public.
  */
 FOUNDATION_EXPORT FoxEditorAgentClient* _Nullable FoxEditorAgentNewClient(NSString* _Nullable token);
 

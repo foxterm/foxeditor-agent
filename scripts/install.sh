@@ -11,16 +11,24 @@
 # Re-running the one-liner upgrades an existing installation when the latest
 # GitHub Release is newer. Existing configuration is never overwritten.
 #
-# Source build (developer checkout):
-#   scripts/install.sh --from-source [--service]
+# Prebuilt binary (local path or HTTP(S) URL):
+#   scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
+#   scripts/install.sh --binary https://example.com/foxeditor-agent
 #
-# The script asks for English or Simplified Chinese on first run when an
-# interactive terminal is available. In non-interactive environments use
-# --lang en|zh or FOXEDITOR_LANG. Default install prefix: ~/.foxeditor/bin.
+# Source build (local checkout, or clone the repository when piped):
+#   scripts/install.sh --from-source [--service]
+#   curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --from-source
+#
+# The script asks for a language and install method when an interactive
+# terminal is available. In non-interactive environments use --lang en|zh or
+# FOXEDITOR_LANG, and --binary/--from-source to choose a method. Default
+# install prefix: ~/.foxeditor/bin.
 set -euo pipefail
 
 REPO_URL="https://github.com/foxterm/foxeditor-agent"
 OFFICIAL_RELEASE_URL="${REPO_URL}/releases/latest/download"
+SOURCE_REPO="${FOXEDITOR_AGENT_REPO:-${REPO_URL}}"
+SOURCE_REF="${FOXEDITOR_AGENT_SOURCE_REF:-}"
 LAUNCHD_LABEL="app.foxterm.foxeditor.agent"
 LAUNCHD_PLIST_REL="Library/LaunchAgents/app.foxterm.foxeditor.agent.plist"
 SYSTEMD_UNIT="foxeditor-agent.service"
@@ -103,6 +111,15 @@ say_err() {
 	say "$@" >&2
 }
 
+# require_tool exits with a clear message when a command is unavailable.
+require_tool() {
+	local tool="$1"
+	if ! command -v "$tool" >/dev/null 2>&1; then
+		say_err "error: %s is required" "错误：需要 %s" "$tool"
+		exit 1
+	fi
+}
+
 # choose_language prompts on the controlling terminal, or infers the language
 # from the locale when no terminal is attached.
 choose_language() {
@@ -134,34 +151,116 @@ choose_language() {
 	esac
 }
 
+# choose_install_method prompts for the install method when no method flag or
+# environment variable selected one. It only runs on an interactive terminal.
+choose_install_method() {
+	if ! is_interactive_tty; then
+		return 0
+	fi
+	local choice="" binary_input="" default_binary="" prompt=""
+	echo ""
+	say "Select install method:" "请选择安装方式："
+	say "  1) Prebuilt binary (local path or URL)" "  1) 已编译好的二进制（本地路径或 URL）"
+	say "  2) Build from source (local checkout or git clone)" "  2) 源码编译安装（本地源码或自动克隆）"
+	say "  3) Download latest release" "  3) 下载最新 Release"
+	if [ "$LANG_CODE" = "zh" ]; then
+		prompt="请选择 [3]: "
+	else
+		prompt="Choice [3]: "
+	fi
+	printf '%s' "$prompt" > /dev/tty || true
+	if ! IFS= read -r choice < /dev/tty; then
+		choice=""
+	fi
+	printf '\n' > /dev/tty || true
+	case "$choice" in
+		1|binary|prebuilt|local)
+			if [ -n "$PROJECT_DIR" ]; then
+				if [ -f "${PROJECT_DIR}/dist/foxeditor-agent-${PLATFORM}" ]; then
+					default_binary="${PROJECT_DIR}/dist/foxeditor-agent-${PLATFORM}"
+				elif [ -f "${PROJECT_DIR}/bin/foxeditor-agent" ]; then
+					default_binary="${PROJECT_DIR}/bin/foxeditor-agent"
+				fi
+			fi
+			if [ "$LANG_CODE" = "zh" ]; then
+				prompt="二进制路径或 URL"
+			else
+				prompt="Binary path or URL"
+			fi
+			if [ -n "$default_binary" ]; then
+				prompt="${prompt} [${default_binary}]"
+			fi
+			printf '%s: ' "$prompt" > /dev/tty || true
+			if ! IFS= read -r binary_input < /dev/tty; then
+				binary_input=""
+			fi
+			printf '\n' > /dev/tty || true
+			if [ -z "$binary_input" ]; then
+				binary_input="$default_binary"
+			fi
+			if [ -z "$binary_input" ]; then
+				say_err "error: a binary path or URL is required" "错误：需要提供二进制路径或 URL"
+				exit 2
+			fi
+			EXPLICIT_BINARY="$binary_input"
+			;;
+		2|source|from-source)
+			FROM_SOURCE=1
+			;;
+		""|3|release|latest)
+			;;
+		*)
+			say_err "error: invalid install method: %s" "错误：无效的安装方式：%s" "$choice"
+			exit 2
+			;;
+	esac
+}
+
 usage() {
 	if [ "$LANG_CODE" = "zh" ]; then
 		cat <<'EOF_ZH'
 用法：install.sh [选项]
 
-安装最新 foxeditor-agent 发布版本，或升级已有安装。
+安装或升级 foxeditor-agent（支持最新 Release、预编译二进制或源码编译）。
 也可以直接通过管道交给 bash：
 
   curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash
   curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
 
+安装已编译好的二进制（本地路径或 HTTP(S) URL）：
+
+  scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
+  scripts/install.sh --binary https://example.com/foxeditor-agent
+
+源码编译安装（本地源码目录；管道方式会自动克隆仓库）：
+
+  scripts/install.sh --from-source
+  curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --from-source
+
 选项：
   --lang <en|zh>     选择脚本语言，不进入交互式选择
-  --binary <路径>    安装指定的预编译二进制（始终替换）
+  --binary <路径|URL> 从本地路径或 URL 安装预编译二进制（始终替换）
   --prefix <目录>    安装目录（默认：~/.foxeditor/bin）
   --service          安装并启动 launchd/systemd 服务
   --no-service       不安装服务（默认）
-  --from-source      从本地源码构建并安装
-  --force            即使已安装目标版本也重新安装
+  --from-source      从本地源码或自动克隆的仓库构建并安装
+  --force            即使已安装目标版本也重新安装（Release 方式）
   -h, --help         显示帮助
 
 环境变量：
   FOXEDITOR_LANG              脚本语言（en 或 zh）；指定后跳过语言选择
   FOXEDITOR_AGENT_PREFIX      安装目录
-  FOXEDITOR_AGENT_BINARY      预编译二进制路径
+  FOXEDITOR_AGENT_BINARY      预编译二进制路径或 URL
+  FOXEDITOR_AGENT_REPO        --from-source 克隆使用的源码仓库 URL
+  FOXEDITOR_AGENT_SOURCE_REF  --from-source 可选克隆的分支或 Tag
   FOXEDITOR_AGENT_RELEASE_URL 发布目录（默认使用官方 GitHub Releases 的 latest/download）
   FOXEDITOR_AGENT_VERSION     使用 --from-source 时嵌入的版本
-  FOXEDITOR_AGENT_SHA256      下载归档的可选期望 SHA-256
+  FOXEDITOR_AGENT_SHA256      下载二进制或归档的可选期望 SHA-256
+
+安装方式：
+  - 交互式终端会先选语言，再选择安装方式：1) 已编译好的二进制，2) 源码编译，3) 下载最新 Release。
+  - 指定 --binary 或 --from-source 会跳过安装方式选择。
+  - 无终端且未指定安装方式选项或环境变量时，使用最新 Release。
 
 升级行为：
   - 从 Release 的 VERSION 资产读取最新版本。
@@ -175,30 +274,48 @@ EOF_ZH
 	cat <<'EOF_EN'
 Usage: install.sh [options]
 
-Install the latest foxeditor-agent release, or upgrade an existing install.
+Install or upgrade foxeditor-agent from the latest release, a prebuilt binary or a source build.
 The same command can be piped directly into bash:
 
   curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash
   curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
 
+Install from a prebuilt binary (local path or HTTP(S) URL):
+
+  scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
+  scripts/install.sh --binary https://example.com/foxeditor-agent
+
+Build from source (local checkout, or clone the repository when piped):
+
+  scripts/install.sh --from-source
+  curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --from-source
+
 Options:
   --lang <en|zh>     Select the script language and skip the interactive prompt
-  --binary <path>    Install a specific prebuilt binary (always replaces)
+  --binary <path|url> Install a prebuilt binary from a local path or URL
   --prefix <dir>     Installation directory (default: ~/.foxeditor/bin)
   --service          Install and start the launchd/systemd service
   --no-service       Do not install a service (default)
-  --from-source      Build and install from the local source checkout
-  --force            Reinstall even when the target version is already present
+  --from-source      Build and install from a local checkout or a cloned repository
+  --force            Reinstall even when the target version is already present (release method)
   -h, --help         Show this help
 
 Environment:
   FOXEDITOR_LANG               Script language (en or zh); skips the prompt
   FOXEDITOR_AGENT_PREFIX       Installation directory
-  FOXEDITOR_AGENT_BINARY       Prebuilt binary path
+  FOXEDITOR_AGENT_BINARY       Prebuilt binary path or URL
+  FOXEDITOR_AGENT_REPO         Source repository URL used when cloning for --from-source
+  FOXEDITOR_AGENT_SOURCE_REF   Optional branch or tag to clone for --from-source
   FOXEDITOR_AGENT_RELEASE_URL  Release directory (defaults to the official
                                GitHub Releases latest/download directory)
   FOXEDITOR_AGENT_VERSION      Version for --from-source builds
-  FOXEDITOR_AGENT_SHA256       Optional expected SHA-256 for a downloaded archive
+  FOXEDITOR_AGENT_SHA256       Optional expected SHA-256 for a downloaded binary or archive
+
+Install methods:
+  - Interactive terminals prompt for the language first, then for the method:
+    1) prebuilt binary, 2) build from source, 3) download latest release.
+  - --binary and --from-source skip the method prompt.
+  - Without a terminal and without a method option or environment setting, the latest release is used.
 
 Upgrade behaviour:
   - The latest release version is read from the release's VERSION asset.
@@ -305,6 +422,7 @@ installed_version() {
 # back to the latest GitHub release tag for the official repository.
 release_version() {
 	local base="$1" version=""
+	require_tool curl
 	version="$(curl -fsSL --retry 2 --max-time 30 "${base}/VERSION" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
 	if [ -z "$version" ] && [ "$base" = "$OFFICIAL_RELEASE_URL" ]; then
 		local final_url
@@ -318,6 +436,26 @@ release_version() {
 	normalize_version "$version"
 }
 
+# extract_binary_archive extracts a tar.gz release or binary archive and points
+# BUILT_BINARY at the contained foxeditor-agent executable.
+extract_binary_archive() {
+	local archive="$1"
+	local extract_dir="${WORK_DIR}/extract"
+	require_tool tar
+	rm -rf "$extract_dir"
+	mkdir -p "$extract_dir"
+	if ! tar -xzf "$archive" -C "$extract_dir"; then
+		say_err "error: failed to extract the downloaded archive" "错误：解压下载的归档失败"
+		exit 1
+	fi
+	if [ ! -f "${extract_dir}/foxeditor-agent" ]; then
+		say_err "error: foxeditor-agent binary not found in the downloaded archive" "错误：下载的归档中找不到 foxeditor-agent 二进制"
+		exit 1
+	fi
+	chmod 755 "${extract_dir}/foxeditor-agent"
+	BUILT_BINARY="${extract_dir}/foxeditor-agent"
+}
+
 # download_release downloads, verifies and extracts the release archive.
 download_release() {
 	local base="${1%/}"
@@ -326,15 +464,16 @@ download_release() {
 	local archive_url="${base}/${archive_name}"
 	local checksum_url="${archive_url}.sha256"
 
+	require_tool curl
 	say "Downloading %s" "正在下载 %s" "$archive_url"
-	if ! curl -fsSL --retry 3 "${archive_url}" -o "$archive"; then
+	if ! curl -fsSL --retry 3 "${archive_url}" -o "$archive" || [ ! -s "$archive" ]; then
 		say_err "error: failed to download the %s release archive. Is a release published for this platform?" "错误：下载 %s 发布包失败。该平台是否已发布 Release？" "$PLATFORM"
 		exit 1
 	fi
 
 	if [ -n "${FOXEDITOR_AGENT_SHA256:-}" ]; then
 		verify_sha256 "$archive" "$FOXEDITOR_AGENT_SHA256"
-	elif curl -fsSL --retry 3 "$checksum_url" -o "${WORK_DIR}/${archive_name}.sha256" 2>/dev/null; then
+	elif curl -fsSL --retry 3 "$checksum_url" -o "${WORK_DIR}/${archive_name}.sha256" 2>/dev/null && [ -s "${WORK_DIR}/${archive_name}.sha256" ]; then
 		# The checksum line contains the archive basename, so verify from the
 		# directory that contains that basename.
 		(
@@ -349,29 +488,70 @@ download_release() {
 		say_err "warning: no checksum available for %s; continuing without verification" "警告：%s 没有可用的校验文件，将继续但没有校验" "$archive_name"
 	fi
 
-	mkdir -p "${WORK_DIR}/extract"
-	if ! tar -xzf "$archive" -C "${WORK_DIR}/extract"; then
-		say_err "error: failed to extract the release archive" "错误：解压发布归档失败"
-		exit 1
-	fi
-	if [ ! -f "${WORK_DIR}/extract/foxeditor-agent" ]; then
-		say_err "error: foxeditor-agent binary not found in the release archive" "错误：发布归档中找不到 foxeditor-agent 二进制"
-		exit 1
-	fi
-	chmod 755 "${WORK_DIR}/extract/foxeditor-agent"
-	BUILT_BINARY="${WORK_DIR}/extract/foxeditor-agent"
+	extract_binary_archive "$archive"
 }
 
-# build_from_source builds the local checkout. It is only used with --from-source.
+# prepare_explicit_binary resolves a prebuilt binary from a local path or an
+# HTTP(S) URL, downloading and extracting archives when necessary.
+prepare_explicit_binary() {
+	local source="$1"
+	case "$source" in
+		http://*|https://*)
+			require_tool curl
+			local download="${WORK_DIR}/foxeditor-agent-download"
+			say "Downloading %s" "正在下载 %s" "$source"
+			if ! curl -fsSL --retry 3 "$source" -o "$download" || [ ! -s "$download" ]; then
+				say_err "error: failed to download %s" "错误：下载 %s 失败" "$source"
+				exit 1
+			fi
+			if [ -n "${FOXEDITOR_AGENT_SHA256:-}" ]; then
+				verify_sha256 "$download" "$FOXEDITOR_AGENT_SHA256"
+			fi
+			local magic
+			magic="$(od -A n -t x1 -N 2 "$download" 2>/dev/null | tr -d '[:space:]' || true)"
+			if [ "$magic" = "1f8b" ]; then
+				extract_binary_archive "$download"
+			else
+				chmod 755 "$download"
+				BUILT_BINARY="$download"
+			fi
+			;;
+		*)
+			if [ ! -f "$source" ]; then
+				say_err "error: binary not found: %s" "错误：找不到二进制：%s" "$source"
+				exit 1
+			fi
+			BUILT_BINARY="$source"
+			;;
+	esac
+	TARGET_VERSION="$(binary_version "$BUILT_BINARY" || true)"
+}
+
+# build_from_source builds the local checkout. When the script was not started
+# from a checkout (for example via curl | bash), it clones SOURCE_REPO instead.
 build_from_source() {
-	if [ -z "$PROJECT_DIR" ] || [ ! -f "${PROJECT_DIR}/go.mod" ]; then
-		say_err "error: --from-source requires running this script from a source checkout." "错误：--from-source 需要在源码目录中运行本脚本。"
-		exit 1
+	local source_dir="$PROJECT_DIR"
+	if [ -z "$source_dir" ] || [ ! -f "${source_dir}/go.mod" ]; then
+		require_tool git
+		source_dir="${WORK_DIR}/source"
+		say "Cloning %s" "正在克隆 %s" "$SOURCE_REPO"
+		if [ -n "$SOURCE_REF" ]; then
+			if ! git clone --depth 1 --quiet --branch "$SOURCE_REF" "$SOURCE_REPO" "$source_dir"; then
+				say_err "error: failed to clone %s" "错误：克隆 %s 失败" "$SOURCE_REPO"
+				exit 1
+			fi
+		else
+			if ! git clone --depth 1 --quiet "$SOURCE_REPO" "$source_dir"; then
+				say_err "error: failed to clone %s" "错误：克隆 %s 失败" "$SOURCE_REPO"
+				exit 1
+			fi
+		fi
+		if [ ! -f "${source_dir}/go.mod" ]; then
+			say_err "error: cloned repository does not contain go.mod" "错误：克隆的仓库中没有 go.mod"
+			exit 1
+		fi
 	fi
-	if ! command -v go >/dev/null 2>&1; then
-		say_err "error: building from source requires Go 1.23 or newer." "错误：从源码构建需要 Go 1.23 或更新版本。"
-		exit 1
-	fi
+	require_tool go
 	local go_version major minor
 	go_version="$(go env GOVERSION 2>/dev/null || go version | awk '{print $3}')"
 	major="$(printf '%s' "$go_version" | sed -E 's/^go([0-9]+)\.([0-9]+).*/\1/')"
@@ -381,11 +561,17 @@ build_from_source() {
 		exit 1
 	fi
 	TARGET_VERSION="$(normalize_version "$SOURCE_VERSION")"
+	local commit="unknown" build_time
+	if command -v git >/dev/null 2>&1; then
+		commit="$(git -C "$source_dir" rev-parse --short HEAD 2>/dev/null || true)"
+		[ -n "$commit" ] || commit="unknown"
+	fi
+	build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	say "Building foxeditor-agent %s for %s from source" "正在从源码构建 foxeditor-agent %s（%s）" "$TARGET_VERSION" "$PLATFORM"
 	(
-		cd "$PROJECT_DIR"
+		cd "$source_dir"
 		CGO_ENABLED=0 go build -trimpath \
-			-ldflags "-s -w -X main.version=${TARGET_VERSION}" \
+			-ldflags "-s -w -X main.version=${TARGET_VERSION} -X main.commit=${commit} -X main.buildDate=${build_time}" \
 			-o "${WORK_DIR}/foxeditor-agent" ./cmd/agent
 	)
 	BUILT_BINARY="${WORK_DIR}/foxeditor-agent"
@@ -575,14 +761,6 @@ if [ -n "$EXPLICIT_BINARY" ] && [ "$FROM_SOURCE" -eq 1 ]; then
 	say_err "error: --binary and --from-source cannot be used together" "错误：--binary 与 --from-source 不能同时使用"
 	exit 2
 fi
-if ! command -v curl >/dev/null 2>&1; then
-	say_err "error: curl is required" "错误：需要 curl"
-	exit 1
-fi
-if ! command -v tar >/dev/null 2>&1; then
-	say_err "error: tar is required" "错误：需要 tar"
-	exit 1
-fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/foxeditor-agent-install.XXXXXX")"
 PLATFORM="$(detect_platform)"
@@ -591,23 +769,20 @@ SKIP_REASON_EN=""
 SKIP_REASON_ZH=""
 INSTALLED="$(installed_version || true)"
 
+# Ask for an install method only when neither an option nor an environment
+# variable already selected one.
+if [ -z "$EXPLICIT_BINARY" ] && [ -z "${FOXEDITOR_AGENT_BINARY:-}" ] && [ "$FROM_SOURCE" -eq 0 ] && [ -z "$RELEASE_BASE" ]; then
+	choose_install_method
+fi
+
 if [ -n "$EXPLICIT_BINARY" ]; then
-	if [ ! -f "$EXPLICIT_BINARY" ]; then
-		say_err "error: binary not found: %s" "错误：找不到二进制：%s" "$EXPLICIT_BINARY"
-		exit 1
-	fi
-	BUILT_BINARY="$EXPLICIT_BINARY"
-	TARGET_VERSION="$(binary_version "$BUILT_BINARY" || true)"
-elif [ -n "${FOXEDITOR_AGENT_BINARY:-}" ]; then
-	if [ ! -f "${FOXEDITOR_AGENT_BINARY}" ]; then
-		say_err "error: binary not found: %s" "错误：找不到二进制：%s" "${FOXEDITOR_AGENT_BINARY}"
-		exit 1
-	fi
-	BUILT_BINARY="${FOXEDITOR_AGENT_BINARY}"
-	TARGET_VERSION="$(binary_version "$BUILT_BINARY" || true)"
+	prepare_explicit_binary "$EXPLICIT_BINARY"
 elif [ "$FROM_SOURCE" -eq 1 ]; then
 	build_from_source
+elif [ -n "${FOXEDITOR_AGENT_BINARY:-}" ]; then
+	prepare_explicit_binary "${FOXEDITOR_AGENT_BINARY}"
 else
+	require_tool curl
 	BASE="${RELEASE_BASE:-$OFFICIAL_RELEASE_URL}"
 	BASE="${BASE%/}"
 	TARGET_VERSION="$(release_version "$BASE")"

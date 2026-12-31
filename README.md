@@ -45,7 +45,7 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
 
 ## Requirements
 
-- Go **1.23 or newer** to build from source or use `--from-source`; release installs do not require Go.
+- Go **1.23 or newer** to build from source or use `--from-source`; release and prebuilt-binary installs do not require Go.
 - macOS or Linux; `amd64` or `arm64`.
 - Runtime requirements depend on the feature in use:
   - `go` toolchain for installing `gopls`.
@@ -69,11 +69,11 @@ Install and start the system service in the same command:
 curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
 ```
 
-On an interactive terminal the installer first asks for the script language (English or 简体中文). The prompt reads from `/dev/tty`, so it also works when the script is piped into `bash`. For unattended use pass `--lang en|zh` or set `FOXEDITOR_LANG`.
+On an interactive terminal the installer first asks for the script language (English or 简体中文), then for the install method: prebuilt binary, source build, or latest release. The prompts read from `/dev/tty`, so they also work when the script is piped into `bash`. For unattended use pass `--lang en|zh` or set `FOXEDITOR_LANG`, and choose a method with `--binary`/`--from-source` or their environment variables; without a terminal and without a method option or environment setting, the latest release is used.
 
-The installer detects macOS/Linux and amd64/arm64, downloads the latest GitHub Release for the current platform, verifies its SHA-256 checksum and installs to `~/.foxeditor/bin/foxeditor-agent`. Re-running the same command upgrades an existing installation: it compares the installed version with the release's `VERSION` asset, skips the download when already current, and restarts a running service after replacing the binary. Existing `agent.json`, installed language servers and other user data are preserved.
+For a release install, the installer detects macOS/Linux and amd64/arm64, downloads the latest GitHub Release for the current platform, verifies its SHA-256 checksum and installs to `~/.foxeditor/bin/foxeditor-agent`. Re-running the same command upgrades an existing installation: it compares the installed version with the release's `VERSION` asset, skips the download when already current, and restarts a running service after replacing the binary. Existing `agent.json`, installed language servers and other user data are preserved. A prebuilt binary can be installed with `--binary <path|url>`; source builds use `--from-source` (a local checkout, or an automatic clone when the script is piped).
 
-No Go toolchain is required for a release install. A fresh install prints the connection details; later runs keep the existing configuration, which can be displayed with `foxeditor-agent token`.
+No Go toolchain is required for a release or prebuilt-binary install. A fresh install prints the connection details; later runs keep the existing configuration, which can be displayed with `foxeditor-agent token`.
 
 ### Build and run from source
 
@@ -111,7 +111,7 @@ Paste the URI into FoxEditor or configure the host, port and token manually. Ope
 ./bin/foxeditor-agent lsp install go
 ```
 
-To install a local build into `~/.foxeditor/bin` through the installer, run `./scripts/install.sh --from-source [--service]` (requires Go 1.23+).
+To install a local build into `~/.foxeditor/bin` through the installer, run `./scripts/install.sh --from-source [--service]` (requires Go 1.23+). A prebuilt binary can be installed with `./scripts/install.sh --binary <path|url>`.
 
 ## Security model
 
@@ -219,10 +219,12 @@ Startup and persistence:
 | `SHELL` | Shell discovery | Preferred login shell. Falls back to the account database and then `/bin/sh`. |
 | `GITHUB_TOKEN` | installer | Optional token for the GitHub Releases API when resolving tags. Download URLs themselves are public. |
 | `FOXEDITOR_AGENT_PREFIX` | install script | Installation directory. |
-| `FOXEDITOR_AGENT_BINARY` | install script | Prebuilt binary. |
+| `FOXEDITOR_AGENT_BINARY` | install script | Prebuilt binary path or HTTP(S) URL. |
+| `FOXEDITOR_AGENT_REPO` | install script | Source repository URL cloned when `--from-source` runs outside a checkout. |
+| `FOXEDITOR_AGENT_SOURCE_REF` | install script | Optional branch or tag to clone for `--from-source`. |
 | `FOXEDITOR_AGENT_RELEASE_URL` | install script | Base URL for release archives, for example `https://github.com/foxterm/foxeditor-agent/releases/latest/download`. |
 | `FOXEDITOR_AGENT_VERSION` | install script | Version string embedded when building from source. |
-| `FOXEDITOR_AGENT_SHA256` | install script | Optional expected SHA-256 for a downloaded archive. |
+| `FOXEDITOR_AGENT_SHA256` | install script | Optional expected SHA-256 for a downloaded binary or archive. |
 
 Shell PATH discovery loads the user's interactive login Shell (`-ilc`), so nvm, Homebrew, asdf, mise and similar setups are visible even when the daemon is launched by launchd/systemd. Query results are cached per connection; failures fall back to the process PATH.
 
@@ -606,6 +608,13 @@ scripts/install.sh --from-source --service
 scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
 ```
 
+Prebuilt binary from a URL, or a source build through the piped script:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --binary https://example.com/foxeditor-agent
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --from-source
+```
+
 ### Language selection
 
 - When a controlling terminal is available, the script prompts first: `1) English`, `2) 简体中文`. Pressing Enter defaults to English. The prompt is written to and read from `/dev/tty`, so `curl … | bash` stays interactive.
@@ -615,15 +624,24 @@ scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
 - An unsupported value for `--lang` or `FOXEDITOR_LANG` is rejected with an error.
 - Help, errors, download/upgrade messages and the final summary follow the selected language.
 
-Options: `--lang <en|zh>`, `--binary <path>`, `--prefix <dir>`, `--service`, `--no-service`, `--from-source`, `--force`, and `-h/--help`.
+### Install method selection
 
-Environment: `FOXEDITOR_LANG` (script language), `FOXEDITOR_AGENT_PREFIX`, `FOXEDITOR_AGENT_BINARY`, `FOXEDITOR_AGENT_RELEASE_URL`, `FOXEDITOR_AGENT_VERSION`, `FOXEDITOR_AGENT_SHA256`.
+- When a controlling terminal is available, after the language prompt the script asks: `1) Prebuilt binary`, `2) Build from source`, `3) Download latest release`. Pressing Enter defaults to the latest release.
+- `--binary <path|url>` and `--from-source` skip the method prompt. `FOXEDITOR_AGENT_BINARY` and `FOXEDITOR_AGENT_RELEASE_URL` also select an implicit method.
+- Without a terminal and without any method setting, the latest release is used.
+- For the prebuilt-binary choice, the interactive prompt accepts a local path or an HTTP(S) URL. If `dist/foxeditor-agent-<platform>` or `bin/foxeditor-agent` exists in the current checkout, it is offered as the default.
+- Source builds use the local checkout when `go.mod` is present; otherwise the script clones `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Go 1.23+ and git (for cloning) are required.
 
-Binary selection:
+Options: `--lang <en|zh>`, `--binary <path|url>`, `--prefix <dir>`, `--service`, `--no-service`, `--from-source`, `--force` (release method), and `-h/--help`.
 
-1. `--binary <path>` or `FOXEDITOR_AGENT_BINARY`: install the supplied binary (always replaces the current one).
-2. `--from-source`: build the current checkout (`go.mod` must exist, Go 1.23+); version comes from `FOXEDITOR_AGENT_VERSION` (default `0.1.0`).
-3. Release download: `FOXEDITOR_AGENT_RELEASE_URL` when set, otherwise the official `https://github.com/foxterm/foxeditor-agent/releases/latest/download` directory.
+Environment: `FOXEDITOR_LANG` (script language), `FOXEDITOR_AGENT_PREFIX`, `FOXEDITOR_AGENT_BINARY`, `FOXEDITOR_AGENT_REPO`, `FOXEDITOR_AGENT_SOURCE_REF`, `FOXEDITOR_AGENT_RELEASE_URL`, `FOXEDITOR_AGENT_VERSION`, `FOXEDITOR_AGENT_SHA256`.
+
+Install method details:
+
+1. `--binary <path|url>`: install the supplied prebuilt binary (always replaces the current one). An HTTP(S) URL is downloaded; a gzip tar archive is extracted and its root `foxeditor-agent` executable is installed. `FOXEDITOR_AGENT_SHA256` can verify the downloaded file.
+2. `--from-source`: build the local checkout when it contains `go.mod`; otherwise clone `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Requires Go 1.23+ and git for cloning; version comes from `FOXEDITOR_AGENT_VERSION` (default `0.1.0`).
+3. `FOXEDITOR_AGENT_BINARY`: prebuilt binary path or URL, used when no method flag is given.
+4. Release download: `FOXEDITOR_AGENT_RELEASE_URL` when set, otherwise the official `https://github.com/foxterm/foxeditor-agent/releases/latest/download` directory.
 
 A release directory must provide:
 
@@ -644,7 +662,7 @@ Automatic upgrade behaviour:
 - If a launchd/systemd service is already running, it is restarted after the upgrade. On Linux a restart that would require an interactive password prompt is skipped and the manual `sudo systemctl restart` command is printed. With `--service`, the service is installed/restarted unconditionally.
 - `agent.json`, installed language servers and other user data are never removed.
 
-On a fresh install, the script runs `token` and shows the connection details. If `agent.json` already exists, it is preserved and the script prints where it is kept. On Linux, `--service` uses `sudo` automatically when not root. To point at a fork or mirror, set `FOXEDITOR_AGENT_RELEASE_URL`.
+On a fresh install, the script runs `token` and shows the connection details. If `agent.json` already exists, it is preserved and the script prints where it is kept. On Linux, `--service` uses `sudo` automatically when not root. To point at a fork or mirror, set `FOXEDITOR_AGENT_RELEASE_URL` for releases or `FOXEDITOR_AGENT_REPO` for source builds.
 
 ## Building and testing
 

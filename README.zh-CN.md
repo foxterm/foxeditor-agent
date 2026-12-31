@@ -45,7 +45,7 @@ FoxEditor Agent 是 FoxEditor 原生代码编辑器的单二进制远程开发�
 
 ## 环境要求
 
-- 从源码构建或使用 `--from-source` 需要 Go **1.23 或更新版本**；Release 安装不需要 Go。
+- 从源码构建或使用 `--from-source` 需要 Go **1.23 或更新版本**；Release 与预编译二进制安装不需要 Go。
 - macOS 或 Linux，`amd64` 或 `arm64`。
 - 运行时依赖取决于所用功能：
   - `go` 工具链：安装 `gopls`。
@@ -69,11 +69,11 @@ curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/script
 curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
 ```
 
-在交互式终端中，安装脚本会先让你选择脚本语言（English 或 简体中文）。选择提示通过 `/dev/tty` 读写，因此 `curl … | bash` 管道方式同样可以交互选择。无人值守场景请传入 `--lang en|zh` 或设置 `FOXEDITOR_LANG`。
+在交互式终端中，安装脚本会先让你选择脚本语言（English 或 简体中文），再选择安装方式：预编译二进制、源码编译或最新 Release。提示通过 `/dev/tty` 读写，因此 `curl … | bash` 管道方式同样可以交互选择。无人值守场景请传入 `--lang en|zh` 或设置 `FOXEDITOR_LANG`，并用 `--binary`/`--from-source` 或对应环境变量选择安装方式；无终端且未指定安装方式选项或环境变量时使用最新 Release。
 
-安装脚本会识别 macOS/Linux 与 amd64/arm64，下载当前平台的最新 GitHub Release，校验 SHA-256 后安装到 `~/.foxeditor/bin/foxeditor-agent`。再次执行同一条命令即可升级：脚本把已安装版本与 Release 的 `VERSION` 资产比较，已是最新时跳过下载，替换二进制后重启正在运行的服务。已有的 `agent.json`、已安装的语言服务器和其他用户数据都会保留。
+使用 Release 方式时，安装脚本会识别 macOS/Linux 与 amd64/arm64，下载当前平台的最新 GitHub Release，校验 SHA-256 后安装到 `~/.foxeditor/bin/foxeditor-agent`。再次执行同一条命令即可升级：脚本把已安装版本与 Release 的 `VERSION` 资产比较，已是最新时跳过下载，替换二进制后重启正在运行的服务。已有的 `agent.json`、已安装的语言服务器和其他用户数据都会保留。预编译二进制可通过 `--binary <路径|URL>` 安装；源码编译使用 `--from-source`（本地源码目录，管道运行时会自动克隆仓库）。
 
-Release 安装不需要 Go 工具链。全新安装会输出连接信息；后续执行会保留已有配置，可用 `foxeditor-agent token` 查看连接信息。
+Release 或预编译二进制安装不需要 Go 工具链。全新安装会输出连接信息；后续执行会保留已有配置，可用 `foxeditor-agent token` 查看连接信息。
 
 ### 从源码构建并运行
 
@@ -111,7 +111,7 @@ URI: foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 位十六进制
 ./bin/foxeditor-agent lsp install go
 ```
 
-如需通过安装器把本地构建安装到 `~/.foxeditor/bin`，请运行 `./scripts/install.sh --from-source [--service]`（需要 Go 1.23+）。
+如需通过安装器把本地构建安装到 `~/.foxeditor/bin`，请运行 `./scripts/install.sh --from-source [--service]`（需要 Go 1.23+）。已编译好的二进制可通过 `./scripts/install.sh --binary <路径|URL>` 安装。
 
 ## 安全模型
 
@@ -219,10 +219,12 @@ LSP 覆盖语义：
 | `SHELL` | Shell 发现 | 优先使用的登录 Shell；不可用时回退到账户数据库，再回退到 `/bin/sh`。 |
 | `GITHUB_TOKEN` | 安装器 | 查询 GitHub Releases API 获取最新 Tag 时的可选 Token。下载地址本身是公开的。 |
 | `FOXEDITOR_AGENT_PREFIX` | 安装脚本 | 安装目录。 |
-| `FOXEDITOR_AGENT_BINARY` | 安装脚本 | 预编译二进制路径。 |
+| `FOXEDITOR_AGENT_BINARY` | 安装脚本 | 预编译二进制路径或 HTTP(S) URL。 |
+| `FOXEDITOR_AGENT_REPO` | 安装脚本 | `--from-source` 不在源码目录运行时克隆的源码仓库 URL。 |
+| `FOXEDITOR_AGENT_SOURCE_REF` | 安装脚本 | `--from-source` 可选克隆的分支或 Tag。 |
 | `FOXEDITOR_AGENT_RELEASE_URL` | 安装脚本 | 发布归档所在目录，例如 `https://github.com/foxterm/foxeditor-agent/releases/latest/download`。 |
 | `FOXEDITOR_AGENT_VERSION` | 安装脚本 | 从源码构建时注入的版本号。 |
-| `FOXEDITOR_AGENT_SHA256` | 安装脚本 | 下载归档的可选期望 SHA-256。 |
+| `FOXEDITOR_AGENT_SHA256` | 安装脚本 | 下载二进制或归档的可选期望 SHA-256。 |
 
 Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使守护进程由 launchd/systemd 启动，也能看到 nvm、Homebrew、asdf、mise 等环境。每个连接会缓存查询结果；查询失败时回退到进程自身的 PATH。
 
@@ -597,6 +599,13 @@ scripts/install.sh --from-source --service
 scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
 ```
 
+通过 URL 安装预编译二进制，或通过管道进行源码编译（自动克隆仓库）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --binary https://example.com/foxeditor-agent
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --from-source
+```
+
 非交互安装与升级：
 
 ```bash
@@ -614,15 +623,24 @@ FOXEDITOR_LANG=zh ./scripts/install.sh
 - `--lang` 或 `FOXEDITOR_LANG` 传入不支持的值会报错退出。
 - 帮助、错误、下载/升级提示与结束信息都会跟随所选语言。
 
-选项：`--lang <en|zh>`、`--binary <path>`、`--prefix <dir>`、`--service`、`--no-service`、`--from-source`、`--force`、`-h/--help`。
+### 安装方式选择
 
-环境变量：`FOXEDITOR_LANG`（脚本语言）、`FOXEDITOR_AGENT_PREFIX`、`FOXEDITOR_AGENT_BINARY`、`FOXEDITOR_AGENT_RELEASE_URL`、`FOXEDITOR_AGENT_VERSION`、`FOXEDITOR_AGENT_SHA256`。
+- 存在控制终端时，脚本会在语言选择后提示：`1) 预编译二进制`、`2) 源码编译`、`3) 下载最新 Release`；直接回车默认最新 Release。
+- `--binary <路径|URL>` 与 `--from-source` 会跳过安装方式选择。`FOXEDITOR_AGENT_BINARY` 与 `FOXEDITOR_AGENT_RELEASE_URL` 也会隐式指定方式。
+- 无终端且未指定安装方式选项或环境变量时，使用最新 Release。
+- 选择预编译二进制时，可输入本地路径或 HTTP(S) URL；若当前源码目录存在 `dist/foxeditor-agent-<platform>` 或 `bin/foxeditor-agent`，会作为默认值。
+- 源码编译在含 `go.mod` 的本地源码目录直接构建；否则克隆 `FOXEDITOR_AGENT_REPO`（可选 `FOXEDITOR_AGENT_SOURCE_REF`）。需要 Go 1.23+，克隆时需要 git。
 
-二进制来源顺序：
+选项：`--lang <en|zh>`、`--binary <路径|URL>`、`--prefix <dir>`、`--service`、`--no-service`、`--from-source`、`--force`（Release 方式）、`-h/--help`。
 
-1. `--binary <path>` 或 `FOXEDITOR_AGENT_BINARY`：安装给定二进制（始终替换当前版本）。
-2. `--from-source`：构建当前源码目录（必须存在 `go.mod`，需要 Go 1.23+）；版本来自 `FOXEDITOR_AGENT_VERSION`（默认 `0.1.0`）。
-3. Release 下载：设置了 `FOXEDITOR_AGENT_RELEASE_URL` 时使用该地址，否则使用官方 `https://github.com/foxterm/foxeditor-agent/releases/latest/download`。
+环境变量：`FOXEDITOR_LANG`（脚本语言）、`FOXEDITOR_AGENT_PREFIX`、`FOXEDITOR_AGENT_BINARY`、`FOXEDITOR_AGENT_REPO`、`FOXEDITOR_AGENT_SOURCE_REF`、`FOXEDITOR_AGENT_RELEASE_URL`、`FOXEDITOR_AGENT_VERSION`、`FOXEDITOR_AGENT_SHA256`。
+
+安装方式明细：
+
+1. `--binary <路径|URL>`：安装提供的预编译二进制（始终替换当前版本）。URL 会被下载；gzip tar 归档会被解压并安装其中的根目录 `foxeditor-agent`。可用 `FOXEDITOR_AGENT_SHA256` 校验下载文件。
+2. `--from-source`：本地源码目录含 `go.mod` 时直接构建；否则克隆 `FOXEDITOR_AGENT_REPO`（可选 `FOXEDITOR_AGENT_SOURCE_REF`）。需要 Go 1.23+，克隆需要 git；版本来自 `FOXEDITOR_AGENT_VERSION`（默认 `0.1.0`）。
+3. `FOXEDITOR_AGENT_BINARY`：预编译二进制路径或 URL，在未指定安装方式参数时使用。
+4. Release 下载：设置了 `FOXEDITOR_AGENT_RELEASE_URL` 时使用该地址，否则使用官方 `https://github.com/foxterm/foxeditor-agent/releases/latest/download`。
 
 发布目录需要提供：
 
@@ -643,7 +661,7 @@ FOXEDITOR_LANG=zh ./scripts/install.sh
 - 如果 launchd/systemd 服务正在运行，升级后会自动重启。Linux 上如果重启需要交互式输入密码，脚本会跳过并打印手动执行的 `sudo systemctl restart` 命令。带 `--service` 时会无条件安装/重启服务。
 - `agent.json`、已安装的语言服务器和其他用户数据永远不会被删除。
 
-全新安装会运行 `token` 并显示连接信息。如果 `agent.json` 已存在，脚本会保留配置并提示其路径。Linux 上非 root 使用 `--service` 会自动调用 `sudo`。如需使用 fork 或镜像，可设置 `FOXEDITOR_AGENT_RELEASE_URL`。
+全新安装会运行 `token` 并显示连接信息。如果 `agent.json` 已存在，脚本会保留配置并提示其路径。Linux 上非 root 使用 `--service` 会自动调用 `sudo`。如需使用 fork 或镜像，Release 方式可设置 `FOXEDITOR_AGENT_RELEASE_URL`，源码构建可设置 `FOXEDITOR_AGENT_REPO`。
 
 ## 构建与测试
 

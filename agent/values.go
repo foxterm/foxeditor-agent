@@ -85,7 +85,7 @@ func (l *StringList) snapshot() []string {
 // Environment is a gomobile-friendly set of environment variable overrides.
 //
 // Go Mobile cannot expose Go maps directly. Use Set and Remove to configure
-// process environment overrides for terminal and task requests. The zero value
+// process environment overrides for terminal requests. The zero value
 // is an empty environment and is safe to use. In Swift, create an empty
 // environment with the generated default initializer (for example
 // FoxEditorAgentEnvironment()).

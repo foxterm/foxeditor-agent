@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -13,11 +12,9 @@ import (
 	"github.com/tinylib/msgp/msgp"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
-	agentfs "github.com/foxterm/foxeditor-agent/internal/fs"
 	"github.com/foxterm/foxeditor-agent/internal/lsp"
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
 	"github.com/foxterm/foxeditor-agent/internal/shellenv"
-	"github.com/foxterm/foxeditor-agent/internal/task"
 	"github.com/foxterm/foxeditor-agent/internal/terminal"
 )
 
@@ -55,14 +52,28 @@ func workspaceFor(env protocol.Envelope, payloadRoot string) string {
 	return firstNonEmpty(env.WorkspaceRoot, payloadRoot)
 }
 
+// installerLanguageFromStatus maps one language-server status into the wire
+// form shared by system/doctor and the LSP language registry.
+func installerLanguageFromStatus(status lsp.LanguageStatus) protocol.InstallerLanguage {
+	return protocol.InstallerLanguage{
+		Language:     status.Language,
+		Name:         status.Name,
+		Description:  status.Description,
+		Binary:       status.Binary,
+		Method:       status.Method,
+		Installed:    status.Installed,
+		Available:    status.Available,
+		Source:       status.Source,
+		Path:         status.Path,
+		DefaultArgs:  status.DefaultArgs,
+		Requirements: status.Requirements,
+		Repo:         status.Repo,
+	}
+}
+
 // failError maps domain error types to stable error codes.
 func (c *client) failError(env protocol.Envelope, err error) {
 	if err == nil {
-		return
-	}
-	var fsErr *agentfs.Error
-	if errors.As(err, &fsErr) {
-		c.fail(env, fsErr.Code, fsErr.Message)
 		return
 	}
 	var lspErr *lsp.Error
@@ -73,11 +84,6 @@ func (c *client) failError(env protocol.Envelope, err error) {
 	var terminalErr *terminal.Error
 	if errors.As(err, &terminalErr) {
 		c.fail(env, terminalErr.Code, terminalErr.Message)
-		return
-	}
-	var taskErr *task.Error
-	if errors.As(err, &taskErr) {
-		c.fail(env, taskErr.Code, taskErr.Message)
 		return
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -128,9 +134,9 @@ func resolveExistingDir(pathValue, base string) (string, error) {
 	return real, nil
 }
 
-// workingDirectory computes the initial working directory for a terminal/task. When cwd
-// is not provided it defaults to workspaceRoot; when both are empty it returns an empty
-// string and the caller's user home directory is used.
+// workingDirectory computes the initial working directory for a terminal. When
+// cwd is not provided it defaults to workspaceRoot; when both are empty it
+// returns an empty string and the caller's user home directory is used.
 func workingDirectory(workspaceRoot, cwd string) (string, error) {
 	root := strings.TrimSpace(workspaceRoot)
 	base := shellenv.Home()
@@ -203,20 +209,7 @@ func (c *client) handleSystem(env protocol.Envelope) {
 		}
 		lsps := make([]protocol.InstallerLanguage, len(report.LSPs))
 		for i, status := range report.LSPs {
-			lsps[i] = protocol.InstallerLanguage{
-				Language:     status.Language,
-				Name:         status.Name,
-				Description:  status.Description,
-				Binary:       status.Binary,
-				Method:       status.Method,
-				Installed:    status.Installed,
-				Available:    status.Available,
-				Source:       status.Source,
-				Path:         status.Path,
-				DefaultArgs:  status.DefaultArgs,
-				Requirements: status.Requirements,
-				Repo:         status.Repo,
-			}
+			lsps[i] = installerLanguageFromStatus(status)
 		}
 		c.respond(env, &protocol.DoctorReport{
 			OK:              true,
@@ -240,156 +233,6 @@ func (c *client) handleSystem(env protocol.Envelope) {
 	}
 }
 
-// watchIDFor computes the id used for watch/unwatch: payload.id > payload.watchId >
-// envelope sessionId > payload.sessionId; if none is present for watch, a new UUID is
-// generated.
-func watchIDFor(env protocol.Envelope, req protocol.FSRequest, generate bool) string {
-	id := firstNonEmpty(req.ID, req.WatchID, env.SessionID, req.SessionID)
-	if id == "" && generate {
-		id = protocol.NewID()
-	}
-	return id
-}
-
-// handleFS routes filesystem actions. All paths are validated against the workspace in
-// fs.Manager.
-func (c *client) handleFS(env protocol.Envelope) {
-	var req protocol.FSRequest
-	if err := decodePayload(env, &req); err != nil {
-		c.fail(env, protocol.CodeInvalidRequest, err.Error())
-		return
-	}
-	root := workspaceFor(env, req.WorkspaceRoot)
-	switch env.Action {
-	case "list":
-		result, err := c.fsManager.List(root, req.Path, req.IncludeIgnored)
-		if err != nil {
-			c.failError(env, err)
-			return
-		}
-		entries := make([]protocol.FSEntry, len(result.Entries))
-		for i, entry := range result.Entries {
-			entries[i] = protocol.FSEntry{
-				Name:         entry.Name,
-				Path:         entry.Path,
-				RelativePath: entry.RelativePath,
-				IsDir:        entry.IsDir,
-				IsSymlink:    entry.IsSymlink,
-				Size:         entry.Size,
-				ModTime:      entry.ModTime,
-				Mode:         entry.Mode,
-			}
-		}
-		c.respond(env, &protocol.FSListResult{
-			OK:            result.OK,
-			WorkspaceRoot: result.WorkspaceRoot,
-			Path:          result.Path,
-			Entries:       entries,
-		})
-	case "read":
-		result, err := c.fsManager.Read(root, req.Path, req.Encoding)
-		if err != nil {
-			c.failError(env, err)
-			return
-		}
-		content := []byte(result.Content)
-		switch strings.ToLower(strings.TrimSpace(result.Encoding)) {
-		case "base64", "b64":
-			decoded, decodeErr := base64.StdEncoding.DecodeString(result.Content)
-			if decodeErr != nil {
-				c.fail(env, protocol.CodeInternal, "failed to decode base64 file content: "+decodeErr.Error())
-				return
-			}
-			content = decoded
-		}
-		c.respond(env, &protocol.FSReadResult{
-			OK:            result.OK,
-			WorkspaceRoot: result.WorkspaceRoot,
-			Path:          result.Path,
-			Encoding:      result.Encoding,
-			Content:       content,
-			Size:          result.Size,
-			ModTime:       result.ModTime,
-			Mode:          result.Mode,
-		})
-	case "write":
-		var encoded string
-		switch strings.ToLower(strings.TrimSpace(req.Encoding)) {
-		case "", "utf8", "utf-8", "text":
-			encoded = string(req.Content)
-		case "base64", "b64":
-			encoded = base64.StdEncoding.EncodeToString(req.Content)
-		default:
-			c.fail(env, protocol.CodeInvalidRequest, "encoding must be utf8 or base64")
-			return
-		}
-		result, err := c.fsManager.Write(root, req.Path, encoded, req.Encoding)
-		if err != nil {
-			c.failError(env, err)
-			return
-		}
-		c.respond(env, &protocol.FSWriteResult{
-			OK:            result.OK,
-			WorkspaceRoot: result.WorkspaceRoot,
-			Path:          result.Path,
-			Encoding:      result.Encoding,
-			Size:          result.Size,
-			ModTime:       result.ModTime,
-		})
-	case "mkdir":
-		result, err := c.fsManager.Mkdir(root, req.Path)
-		if err != nil {
-			c.failError(env, err)
-			return
-		}
-		c.respond(env, &protocol.FSPathResult{OK: result.OK, WorkspaceRoot: result.WorkspaceRoot, Path: result.Path})
-	case "rename":
-		result, err := c.fsManager.Rename(root, req.From, req.To, req.Overwrite)
-		if err != nil {
-			c.failError(env, err)
-			return
-		}
-		c.respond(env, &protocol.FSRenameResult{OK: result.OK, WorkspaceRoot: result.WorkspaceRoot, From: result.From, To: result.To})
-	case "delete":
-		result, err := c.fsManager.Delete(root, req.Path, req.Recursive)
-		if err != nil {
-			c.failError(env, err)
-			return
-		}
-		c.respond(env, &protocol.FSPathResult{OK: result.OK, WorkspaceRoot: result.WorkspaceRoot, Path: result.Path})
-	case "watch":
-		id := watchIDFor(env, req, true)
-		if err := c.bindSession(id); err != nil && !errors.Is(err, errSessionBound) {
-			c.fail(env, protocol.CodeInvalidRequest, err.Error())
-			return
-		}
-		result, err := c.fsManager.Watch(root, req.Path, id)
-		if err != nil {
-			c.failError(env, err)
-			return
-		}
-		c.respond(env, &protocol.FSWatchResult{
-			OK:            result.OK,
-			WatchID:       result.WatchID,
-			WorkspaceRoot: result.WorkspaceRoot,
-			Path:          result.Path,
-		})
-	case "unwatch":
-		id := watchIDFor(env, req, false)
-		if id == "" {
-			c.fail(env, protocol.CodeInvalidRequest, "unwatch requires payload.id, payload.watchId, or envelope sessionId")
-			return
-		}
-		if err := c.fsManager.Unwatch(id); err != nil {
-			c.failError(env, err)
-			return
-		}
-		c.respond(env, &protocol.FSUnwatchResult{OK: true, WatchID: id, Unwatched: true})
-	default:
-		c.fail(env, protocol.CodeUnsupportedAction, "unsupported action for fs channel: "+env.Action)
-	}
-}
-
 // handleLSP routes LSP channel actions. message/send writes the payload directly as raw
 // LSP JSON to the child process stdin; the server never rewrites or re-serializes its
 // content. Other actions use typed msgp payloads.
@@ -406,6 +249,9 @@ func (c *client) handleLSP(env protocol.Envelope) {
 			return
 		}
 		c.respond(env, &protocol.LSPSendResult{OK: true, Bytes: len(env.Payload)})
+		return
+	case "install", "uninstall", "languages", "status":
+		c.handleLSPInstaller(env)
 		return
 	}
 	var req protocol.LSPRequest
@@ -477,10 +323,9 @@ func (c *client) handleLSP(env protocol.Envelope) {
 	}
 }
 
-// handleInstaller handles installation, uninstallation, and language status queries.
-// Install progress is pushed in real time as installer/progress events, followed by the
-// final install result.
-func (c *client) handleInstaller(env protocol.Envelope) {
+// handleLSPInstaller handles language-server installation and registry queries
+// on the LSP channel. Install progress is pushed as lsp/progress events.
+func (c *client) handleLSPInstaller(env protocol.Envelope) {
 	var req protocol.InstallerRequest
 	if err := decodePayload(env, &req); err != nil {
 		c.fail(env, protocol.CodeInvalidRequest, err.Error())
@@ -490,7 +335,7 @@ func (c *client) handleInstaller(env protocol.Envelope) {
 	switch env.Action {
 	case "install":
 		if language == "" {
-			c.fail(env, protocol.CodeInvalidRequest, "installer install requires a language field")
+			c.fail(env, protocol.CodeInvalidRequest, "lsp install requires a language field")
 			return
 		}
 		sessionID := firstNonEmpty(env.SessionID, req.SessionID)
@@ -502,7 +347,7 @@ func (c *client) handleInstaller(env protocol.Envelope) {
 			return
 		}
 		result, err := c.installer.Install(c.server.processCtx, language, func(progress lsp.Progress) {
-			c.event(protocol.ChannelInstaller, protocol.ActionProgress, sessionID, progress.Language, "", &protocol.InstallerProgressEvent{
+			c.event(protocol.ChannelLSP, protocol.ActionProgress, sessionID, progress.Language, "", &protocol.InstallerProgressEvent{
 				OK:       true,
 				Language: progress.Language,
 				Percent:  progress.Percent,
@@ -524,7 +369,7 @@ func (c *client) handleInstaller(env protocol.Envelope) {
 		})
 	case "uninstall":
 		if language == "" {
-			c.fail(env, protocol.CodeInvalidRequest, "installer uninstall requires a language field")
+			c.fail(env, protocol.CodeInvalidRequest, "lsp uninstall requires a language field")
 			return
 		}
 		result, err := c.installer.Uninstall(language)
@@ -538,28 +383,13 @@ func (c *client) handleInstaller(env protocol.Envelope) {
 			Removed:      result.Removed,
 			RemovedPaths: result.RemovedAt,
 		})
-	case "list", "status":
+	case "languages", "status":
 		statuses := c.installer.Statuses(c.ctx, c.resolver)
 		languages := make([]protocol.InstallerLanguage, len(statuses))
 		for i, status := range statuses {
-			languages[i] = protocol.InstallerLanguage{
-				Language:     status.Language,
-				Name:         status.Name,
-				Description:  status.Description,
-				Binary:       status.Binary,
-				Method:       status.Method,
-				Installed:    status.Installed,
-				Available:    status.Available,
-				Source:       status.Source,
-				Path:         status.Path,
-				DefaultArgs:  status.DefaultArgs,
-				Requirements: status.Requirements,
-				Repo:         status.Repo,
-			}
+			languages[i] = installerLanguageFromStatus(status)
 		}
 		c.respond(env, &protocol.InstallerListResult{OK: true, Languages: languages})
-	default:
-		c.fail(env, protocol.CodeUnsupportedAction, "unsupported action for installer channel: "+env.Action)
 	}
 }
 
@@ -675,106 +505,5 @@ func (c *client) handleTerminal(env protocol.Envelope) {
 		c.respond(env, &protocol.TerminalListResult{OK: result.OK, Sessions: sessions})
 	default:
 		c.fail(env, protocol.CodeUnsupportedAction, "unsupported action for terminal channel: "+env.Action)
-	}
-}
-
-// handleTask routes streaming command execution actions.
-//
-// Contract:
-//   - task run: when payload.args is omitted, the command string is executed through the
-//     user's login shell; when payload.args is present (including an empty array), it
-//     execs directly instead.
-//   - task exec: always execs command + args directly, without a shell.
-//   - Output is pushed via task/output events and the exit code via task/exit events.
-func (c *client) handleTask(env protocol.Envelope) {
-	var req protocol.TaskRequest
-	if err := decodePayload(env, &req); err != nil {
-		c.fail(env, protocol.CodeInvalidRequest, err.Error())
-		return
-	}
-	sessionID := firstNonEmpty(env.SessionID, req.SessionID)
-	switch env.Action {
-	case "run", "start", "exec":
-		if sessionID == "" {
-			sessionID = protocol.NewID()
-		}
-		if strings.TrimSpace(req.Command) == "" {
-			c.fail(env, protocol.CodeInvalidRequest, "command must not be empty")
-			return
-		}
-		if err := validateEnvMap(req.Env); err != nil {
-			c.fail(env, protocol.CodeInvalidRequest, err.Error())
-			return
-		}
-		cwd, err := workingDirectory(workspaceFor(env, req.WorkspaceRoot), req.Cwd)
-		if err != nil {
-			c.fail(env, protocol.CodeInvalidRequest, err.Error())
-			return
-		}
-		mode := task.ModeShell
-		args := []string(nil)
-		switch env.Action {
-		case "exec":
-			mode = task.ModeDirect
-			if req.HasArgs {
-				args = append([]string(nil), req.Args...)
-			}
-		case "run", "start":
-			if req.HasArgs {
-				mode = task.ModeDirect
-				args = append([]string(nil), req.Args...)
-			}
-		}
-		if err := c.bindSession(sessionID); err != nil && !errors.Is(err, errSessionBound) {
-			c.fail(env, protocol.CodeInvalidRequest, err.Error())
-			return
-		}
-		result, err := c.tasks.Start(c.server.processCtx, task.StartOptions{
-			SessionID: sessionID,
-			Command:   req.Command,
-			Args:      args,
-			Mode:      mode,
-			Shell:     req.Shell,
-			Cwd:       cwd,
-			Env:       req.Env,
-		})
-		if err != nil {
-			c.failError(env, err)
-			return
-		}
-		c.respond(env, &protocol.TaskStartResult{
-			OK:        result.OK,
-			SessionID: result.SessionID,
-			PID:       result.PID,
-			Command:   result.Command,
-			Mode:      result.Mode,
-			Cwd:       result.Cwd,
-		})
-	case "cancel":
-		if sessionID == "" {
-			c.fail(env, protocol.CodeInvalidRequest, "task cancel requires a sessionId")
-			return
-		}
-		if err := c.tasks.Cancel(sessionID); err != nil {
-			c.failError(env, err)
-			return
-		}
-		c.respond(env, &protocol.TaskCancelResult{OK: true, SessionID: sessionID, Cancelling: true})
-	case "list":
-		result := c.tasks.List()
-		tasks := make([]protocol.TaskInfo, len(result.Tasks))
-		for i, info := range result.Tasks {
-			tasks[i] = protocol.TaskInfo{
-				SessionID: info.SessionID,
-				Command:   info.Command,
-				Mode:      info.Mode,
-				Cwd:       info.Cwd,
-				PID:       info.PID,
-				StartedAt: info.StartedAt,
-			}
-		}
-		c.respond(env, &protocol.TaskListResult{OK: result.OK, Tasks: tasks})
-	default:
-		c.fail(env, protocol.CodeUnsupportedAction, "unsupported action for task channel: "+env.Action)
 	}
 }

@@ -20,9 +20,9 @@ const (
 	sessionEventMaxBytes = 4 << 20
 )
 
-// sessionState is the logical session that survives transport disconnects. PTY,
-// LSP, task and watch resources are owned by the server rather than by a QUIC
-// connection, and events are sequenced and buffered here for replay.
+// sessionState is the logical session that survives transport disconnects. PTY
+// and LSP resources are owned by the server rather than by a QUIC connection,
+// and events are sequenced and buffered here for replay.
 type sessionState struct {
 	server *Server
 	id     string
@@ -66,7 +66,9 @@ func (s *Server) lookupSession(id string) *sessionState {
 
 // attachSession binds a logical session to the stream on a connection. When
 // takeover is false an active binding on another connection or stream is
-// rejected. Resume uses takeover to move a session to a new connection.
+// rejected. A binding whose owning connection or stream has already ended is
+// not active, so a new stream may claim it. Resume uses takeover to move a
+// session to a new connection without regard to the previous binding.
 func (s *Server) attachSession(conn *connection, stream *transport.Stream, id string, takeover bool) (*sessionState, error) {
 	if id == "" {
 		return nil, fmt.Errorf("session id must not be empty")
@@ -81,12 +83,41 @@ func (s *Server) attachSession(conn *connection, stream *transport.Stream, id st
 		return nil, fmt.Errorf("session %s no longer exists", id)
 	}
 	if !takeover && state.conn != nil && (state.conn != conn || state.stream != stream) {
-		return nil, fmt.Errorf("%w: %s", errSessionBound, id)
+		if !sessionOwnerGoneLocked(state) {
+			return nil, fmt.Errorf("%w: %s", errSessionBound, id)
+		}
+		// The previous owner closed while the server still held its binding.
+		// Treat the session as detached and let this stream claim it.
 	}
 	state.conn = conn
 	state.stream = stream
 	state.detachedAt = time.Time{}
 	return state, nil
+}
+
+// detachStream removes every session binding held by this stream while keeping
+// the logical sessions and their resources alive for reattachment. A session
+// that has since been taken over by another stream keeps its new binding.
+func (s *Server) detachStream(stream *transport.Stream) {
+	if stream == nil {
+		return
+	}
+	s.sessionsMu.Lock()
+	states := make([]*sessionState, 0, len(s.sessionStates))
+	for _, state := range s.sessionStates {
+		states = append(states, state)
+	}
+	s.sessionsMu.Unlock()
+	now := time.Now()
+	for _, state := range states {
+		state.mu.Lock()
+		if state.stream == stream {
+			state.conn = nil
+			state.stream = nil
+			state.detachedAt = now
+		}
+		state.mu.Unlock()
+	}
 }
 
 // detachConnection removes every session binding held by this connection while
@@ -110,15 +141,51 @@ func (s *Server) detachConnection(conn *connection) {
 	}
 }
 
-// sessionBinding reports the active connection and stream for a session, if any.
-func (s *Server) sessionBinding(id string) (*connection, *transport.Stream) {
+// sessionOwnerGoneLocked reports whether a session binding can no longer be
+// used: its connection closed or the stream's write side ended. Callers must
+// hold state.mu.
+func sessionOwnerGoneLocked(state *sessionState) bool {
+	if state.conn == nil || state.stream == nil {
+		return true
+	}
+	if state.conn.ctx != nil && state.conn.ctx.Err() != nil {
+		return true
+	}
+	if state.stream.Context() != nil && state.stream.Context().Err() != nil {
+		return true
+	}
+	return false
+}
+
+// authorizeSessionUse reports whether a request from conn/stream may use a
+// session identifier. The owning stream may always use it, and a detached
+// session, or one whose owning connection or stream already ended, may be
+// claimed by a new stream. A live owner on another stream is protected. A
+// stale binding is released here so the caller observes the session as
+// detached and its resume timeout starts now.
+func (s *Server) authorizeSessionUse(id string, conn *connection, stream *transport.Stream) bool {
+	if id == "" {
+		return true
+	}
 	state := s.lookupSession(id)
 	if state == nil {
-		return nil, nil
+		return true
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	return state.conn, state.stream
+	if state.deleted {
+		return true
+	}
+	if state.conn == nil || (state.conn == conn && state.stream == stream) {
+		return true
+	}
+	if !sessionOwnerGoneLocked(state) {
+		return false
+	}
+	state.conn = nil
+	state.stream = nil
+	state.detachedAt = time.Now()
+	return true
 }
 
 // publishSessionMessage assigns a monotonically increasing sequence number,
@@ -283,16 +350,14 @@ func (s *Server) removeSessionsForConnection(conn *connection) {
 	}
 }
 
-// cleanupSessionResources terminates whatever terminal, LSP, task or watch
-// happens to own this id. Unknown ids are ignored.
+// cleanupSessionResources terminates whatever terminal or LSP session happens
+// to own this id. Unknown ids are ignored.
 func (s *Server) cleanupSessionResources(id string) {
 	if id == "" {
 		return
 	}
 	_ = s.terminal.CloseSession(id)
 	_ = s.pool.Stop(s.processCtx, id, 2*time.Second)
-	_ = s.tasks.Cancel(id)
-	_ = s.fsManager.Unwatch(id)
 }
 
 // closeAllSessions terminates every logical session when the server stops.

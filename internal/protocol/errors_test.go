@@ -8,8 +8,8 @@ import (
 // TestErrorCodeCatalogIsCompleteAndSorted verifies the public mapping table.
 func TestErrorCodeCatalogIsCompleteAndSorted(t *testing.T) {
 	specs := ErrorCodeSpecs()
-	if len(specs) != 39 {
-		t.Fatalf("expected 39 catalog entries, got %d", len(specs))
+	if len(specs) != 26 {
+		t.Fatalf("expected 26 catalog entries, got %d", len(specs))
 	}
 	previous := ""
 	for _, spec := range specs {
@@ -36,7 +36,7 @@ func TestErrorCodeCatalogIsCompleteAndSorted(t *testing.T) {
 
 // TestDefaultErrorMessage verifies known and unknown code handling.
 func TestDefaultErrorMessage(t *testing.T) {
-	if got := DefaultErrorMessage(CodeOutsideWorkspace); got != "The resolved path is outside the workspace root." {
+	if got := DefaultErrorMessage(CodeInvalidLanguage); got != "The requested language is not supported." {
 		t.Fatalf("unexpected default message: %q", got)
 	}
 	if got := DefaultErrorMessage("does_not_exist"); got != "An unknown error occurred." {

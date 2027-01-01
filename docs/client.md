@@ -9,12 +9,16 @@ The repository includes a Go client SDK at
 
 The SDK handles the protocol details so the app does not have to:
 
-- mDNS/DNS-SD LAN discovery with SRV/TXT resolution;
-- QUIC/TLS 1.3 connections, mutual token challenge-response and optional certificate pinning;
+- loopback QUIC/TLS 1.3 connections with a mutual token challenge-response;
 - one QUIC connection per client with per-session and RPC streams;
 - request/response correlation and configurable request timeouts;
 - ordered delivery of server-initiated events on a background dispatcher;
-- typed methods for `system`, `fs`, `lsp`, `installer`, `terminal` and `task`.
+- automatic reconnect and session replay, with a bounded event queue;
+- typed methods for `system`, `lsp` (including language-server installation) and `terminal`.
+
+The agent is a local-only companion. Filesystem, search and Git work are
+implemented by FoxEditor itself. There is no discovery, LAN connection, tunnel,
+task channel or separate installer channel in this SDK.
 
 The Go API is documented with comments in `agent/`. This guide covers building
 the framework, the generated Swift API, and the integration details that are
@@ -183,7 +187,6 @@ Go Mobile adds the Go package name to the prefix. With the default settings:
 | `Event` | `FoxEditorAgentEvent` |
 | `StringList` | `FoxEditorAgentStringList` |
 | `Environment` | `FoxEditorAgentEnvironment` |
-| `TaskOptions` | `FoxEditorAgentTaskOptions` |
 | `TerminalOptions` | `FoxEditorAgentTerminalOptions` |
 
 A Swift handler class must subclass `NSObject` and conform to
@@ -214,8 +217,6 @@ Important Swift-specific details from the generated interface:
   `FoxEditorAgentSession`.
 - `Session.Close` is `try session.close()`. `Session.IsClosed` is a method in
   Swift: `session.isClosed()`.
-- `Event.ChangeAt` is imported as `event.change(at:)`; `Event.ChangeCount` is
-  `event.changeCount()`.
 - The diagnostics method is `try session.doctor()` and returns a typed
   `FoxEditorAgentDoctorReport` (`generatedAt`, platform fields, shell details,
   and `toolCount()`/`toolAt(_:)` and `lspCount()`/`lspAt(_:)` collections).
@@ -235,18 +236,18 @@ import FoxEditorAgent
 final class AgentEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
     private let lock = NSLock()
     private var output = Data()
-    let taskFinished = DispatchSemaphore(value: 0)
+    let terminalFinished = DispatchSemaphore(value: 0)
 
     func onEvent(_ event: FoxEditorAgentEvent?) {
         guard let event = event else { return }
-        guard event.channel == "task", event.sessionID == "build-1" else { return }
+        guard event.channel == "terminal", event.sessionID == "term-1" else { return }
 
         if event.action == "output", let chunk = event.data {
             lock.lock()
             output.append(chunk)
             lock.unlock()
         } else if event.action == "exit" {
-            taskFinished.signal()
+            terminalFinished.signal()
         }
     }
 
@@ -261,7 +262,7 @@ final class AgentEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
     }
 }
 
-func runBuild(token: String, workspace: String) throws {
+func runTerminal(token: String, workspace: String) throws {
     guard let client = FoxEditorAgentNewClient(token) else { return }
     let events = AgentEvents()
     let session = try client.connectLocal(58920, handler: events)
@@ -269,92 +270,46 @@ func runBuild(token: String, workspace: String) throws {
 
     print("agent \(session.host()?.agentVersion ?? "unknown")")
 
-    let files = try session.listFiles(workspace, path: ".", includeIgnored: false)
-    for index in 0..<files.count() {
-        guard let entry = files.at(index) else { continue }
-        print(entry.isDir ? "dir  \(entry.name)" : "file \(entry.name)")
-    }
-
-    // Supplying args selects direct execution. Leave args nil to run through
-    // the shell with -lc.
     let args = FoxEditorAgentStringList()
-    args.add("build")
-    args.add("./...")
+    args.add("-c")
+    args.add("printf 'hello from the agent'; exit 7")
 
-    let options = FoxEditorAgentTaskOptions()
+    let options = FoxEditorAgentTerminalOptions()
     options.workspaceRoot = workspace
-    options.sessionID = "build-1" // Correlates task events, including early output.
-    options.command = "/usr/local/bin/go"
+    options.sessionID = "term-1"
+    options.shell = "/bin/sh"
     options.args = args
 
-    let task = try session.runTask(options)
-    print("started pid \(task.pid)")
-
-    if events.taskFinished.wait(timeout: .now() + 120) == .timedOut {
+    _ = try session.createTerminal(options)
+    if events.terminalFinished.wait(timeout: .now() + 30) == .timedOut {
         throw NSError(
             domain: "FoxEditorAgentExample",
             code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "The task did not finish in time."]
+            userInfo: [NSLocalizedDescriptionKey: "The terminal did not finish in time."]
         )
     }
     print(events.text())
 }
 ```
 
-The initial `system/ready` event is consumed by `connectLocal`/`connect`; the
-host metadata is available from `session.host()`. The session's event handler
-starts receiving later events after the connection is ready.
+The initial `system/ready` event is consumed by `connectLocal`; the host
+metadata is available from `session.host()`. The session's event handler starts
+receiving later events after the connection is ready.
 
-## Discovery and TLS
+## Loopback connection and TLS
 
-For a complete remote-development workflow, including opening remote folders
-and reading, writing and watching files, see the
-[Remote development section](swift-package.md#remote-development).
-
-The local loopback listener uses QUIC/TLS on the fixed port
-`127.0.0.1:58920`; there is no plaintext `ws://` exception:
+The agent listens only on `127.0.0.1:58920` by default. The listener always uses
+QUIC/TLS 1.3 with the mutual token handshake; there is no plaintext exception:
 
 ```swift
 let session = try client.connectLocal(58920, handler: events)
 ```
 
-For another machine, discover agents with mDNS and connect through QUIC:
-
-```swift
-let servers = try client.discoverServers(0, timeoutMilliseconds: 3000)
-for index in 0..<servers.count() {
-    guard let server = servers.at(index) else { continue }
-    print("\(server.hostname) \(server.address):\(server.port)")
-
-    // QUIC/TLS + mutual token handshake; pins the certificate when present.
-    let session = try client.connect(server, handler: events)
-    // ...
-}
-```
-
-When `Server.fingerprint` is non-empty, `Client.Connect` pins the SHA-256
-certificate during the QUIC TLS handshake. Without a fingerprint the mutual
-token handshake still authenticates the peer. A manual endpoint is available:
-
-```swift
-let session = try client.connectEndpoint(
-    "192.168.1.20",
-    port: 58921,
-    fingerprint: "0123...cdef", // 64 hex characters; colons are accepted.
-    handler: events
-)
-```
-
-`DiscoverServers` uses mDNS (UDP 5353 by default), does not require the token,
-and never puts the token in mDNS packets. After the connection is established
-the client runs `AuthHello/AuthChallenge/AuthFinish` on the control stream; the
-token appears only as derived HMAC proofs. A port of zero or less uses 5353 and
-the default timeout is three seconds.
-
-If the agent's TLS identity is rotated, old fingerprints stop working; discover
-again to get the new `fp`. If mDNS is unavailable, call `connectEndpoint`
-manually. Apps that browse with native Bonjour can pass the resolved host/port
-to `connectEndpoint`.
+`ConnectLocal` is the only connection method. There is no discovery API, no
+remote endpoint API and no certificate fingerprint argument; the token proof is
+the trust anchor. The agent's local TLS identity lives under
+`~/.foxeditor/tls/` and persists across upgrades. Rotating it does not require
+reconnecting through discovery, because clients never learn a remote endpoint.
 
 ## Session API
 
@@ -369,7 +324,6 @@ session.isClosed()                  // Bool
 try session.close()                 // Also callable from an event callback.
 session.setRequestTimeoutMilliseconds(0)
 session.host()                      // FoxEditorAgentHostInfo? (cached from ready/info)
-session.server()                    // FoxEditorAgentServer? (endpoint copy)
 let info = try session.info()       // FoxEditorAgentHostInfo
 let features = try session.features()
 let ping = try session.ping()
@@ -378,45 +332,19 @@ let report = try session.doctor()   // typed DoctorReport
 
 `Host()` is populated from the initial ready event. `Info()` refreshes it.
 `SetRequestTimeoutMilliseconds(0)` is the default and means no per-request
-timeout. The setting applies to every request on the session. Installer
+timeout. The setting applies to every request on the session. Install
 operations can take several minutes, so avoid a short global request timeout
 when installing or uninstalling language servers.
 
 A Session survives a transient transport loss. The client reconnects
-automatically, reattaches known terminal, LSP, task, watch and installer
-sessions, and replays events after the last sequence number received for each
+automatically, reattaches known terminal, LSP and LSP install sessions, and
+replays events after the last sequence number received for each
 session. `IsClosed` remains false during this recovery window, so methods called
 while reconnecting either fail with a transport error or wait for a terminal
 input retry. `OnClosed` is delivered only for an intentional server close (for
 example token rotation or agent shutdown), an explicit `Close`, or when a
 session could not be reattached. Detached sessions stay alive on the agent for
-`session_resume_seconds` (configured on the agent, default 300). Local forward
-listeners are closed when the transport drops and must be reopened after
-reconnect.
-
-### Filesystem
-
-```swift
-let listing = try session.listFiles(workspace, path: ".", includeIgnored: false)
-let read = try session.readFile(workspace, path: "README.md", encoding: "utf8")
-try session.writeTextFile(workspace, path: "notes.txt", content: "hello")
-let written = try session.writeFile(workspace, path: "image.bin", content: data)
-try session.mkdir(workspace, path: "build/out")
-try session.rename(workspace, from: "a.txt", to: "b.txt", overwrite: false)
-try session.delete(workspace, path: "build", recursive: true)
-let watch = try session.watch(workspace, path: ".", watchID: "files-1")
-try session.unwatch("files-1")
-```
-
-- Paths are confined to the supplied workspace root.
-- `readFile(..., encoding: "")` defaults to UTF-8. Use `"base64"` for binary
-  files; `read.content` is always decoded `Data?`.
-- `writeTextFile` accepts valid UTF-8 text. Use `writeFile` for arbitrary bytes.
-- `listFiles` returns direct children only; call it again for subdirectories.
-- Watch events use channel `fs`, action `changed` or `error`. Use
-  `event.changeCount()` and `event.change(at:)`; each change has `path`,
-  `relativePath` and `op`.
-- Passing a known `watchID` lets the app correlate events with the watcher.
+`session_resume_seconds` (configured on the agent, default 300).
 
 ### LSP
 
@@ -433,7 +361,7 @@ payloads: `event.payloadJSON` is the JSON-RPC message, while the agent event
 fields such as `ok`, `errorCode` and `data` are not meaningful for
 `lsp`/`message` events.
 
-### Installer
+#### Language-server installation
 
 ```swift
 let languages = try session.listInstallerLanguages()
@@ -441,9 +369,14 @@ let installed = try session.installLanguage("go", sessionID: "install-1")
 let removed = try session.uninstallLanguage("go")
 ```
 
-Install and uninstall can take a long time. Progress arrives as `installer`
-channel events with action `progress`; pass a non-empty `sessionID` to
-correlate them. `InstallerList` is exposed through `count()`/`at(index)`. Read
+Installation is part of the LSP service. The public method names above are
+unchanged, but they are routed through LSP channel actions `install`,
+`uninstall` and `languages`; the former separate installer channel no longer
+exists. `listLSP()` still lists running LSP sessions.
+
+Install and uninstall can take a long time. Progress arrives as `lsp` channel
+events with action `progress`; pass a non-empty `sessionID` to correlate them.
+`InstallerList` is exposed through `count()`/`at(index)`. Read
 `InstallerLanguage.summary` for the description; it is named `summary` instead
 of `description` to avoid the `NSObject.description` conflict. `defaultArgs`
 and `requirements` are optional `FoxEditorAgentStringList` values.
@@ -472,50 +405,6 @@ Leave `TerminalOptions.args` nil to use the agent's default login-shell
 arguments. An empty non-nil list means no arguments; in Swift, create one with
 `FoxEditorAgentStringList()` and assign it.
 
-### Tasks
-
-```swift
-let taskOptions = FoxEditorAgentTaskOptions()
-taskOptions.workspaceRoot = workspace
-taskOptions.sessionID = "build-1"
-taskOptions.command = "go"
-taskOptions.shell = "/bin/zsh" // Used when args is nil.
-let task = try session.runTask(taskOptions)
-try session.cancelTask(task.sessionID)
-let tasks = try session.listTasks()
-```
-
-- If `args` is nil, the command runs through the shell with `-lc`.
-- If `args` is non-nil (including an empty list), the command is executed
-  directly with exactly those arguments.
-- `env` overrides environment variables for the process.
-- Output arrives as `task`/`output` events with `event.stream` equal to
-  `"stdout"` or `"stderr"` and `event.data` decoded. The final event is
-  `task`/`exit` with the exit code. Output can arrive before `runTask` returns.
-- `cancelTask` signals the entire process group, then reports the exit through
-  the event stream.
-
-### Port forwarding
-
-`ForwardTCP` asks the agent to open a tunnel and starts a local TCP listener.
-The target must pass the agent's forward allowlist (loopback by default).
-
-```swift
-let forward = try session.forwardTCP(
-    "127.0.0.1",
-    remotePort: 8080,
-    localHost: "127.0.0.1",
-    localPort: 0
-)
-defer { try? forward.close() }
-print(forward.localAddress() ?? "")
-```
-
-Every local TCP connection opens a new QUIC stream to the agent and is bridged
-to the target. Calls block; run them off the main thread. `Forward` is only
-valid while the session is open. Closing the session closes all local forward
-listeners.
-
 ## Events
 
 `EventHandler` has two callbacks:
@@ -531,28 +420,33 @@ fields:
 | Swift property/method | Meaning |
 | --- | --- |
 | `channel`, `action` | Channel and action of the event. |
-| `sessionID` | Correlates LSP, terminal, task, watch and install events. |
+| `sessionID` | Correlates LSP, terminal and LSP install events. |
 | `seq` | Per-session event sequence number, increasing across reconnects. |
 | `language`, `workspaceRoot` | Optional context from the agent. |
 | `payloadJSON` | The raw JSON-RPC payload of `lsp`/`message` events; empty for typed msgp events. |
 | `ok`, `errorCode`, `errorMessage` | Protocol status for known agent events. |
-| `data` | Decoded `Data?` for terminal and task output. |
+| `data` | Decoded `Data?` for terminal output. |
 | `text` | Decoded text for events such as `lsp/stderr`. |
-| `stream` | `stdout` or `stderr` for task output. |
 | `exitCode`, `signal` | Exit information for process events. |
-| `watchID`, `path`, `time` | Watch and filesystem event context. |
-| `percent`, `status`, `done` | Installer progress fields. |
-| `changeCount()`, `change(at:)` | Filesystem changes in `fs/changed`. |
+| `percent`, `status`, `done` | LSP install progress fields. |
+| `droppedEvents`, `droppedBytes` | SDK-local gap metadata: number and approximate payload bytes of preceding events dropped for this session/channel before this event. Zero when no loss occurred. |
 
 Some important details:
 
 - Callbacks are invoked sequentially on a background dispatcher goroutine.
   Do not update UI directly from them; dispatch to the main thread.
-- A callback may call session methods, including `close()`. A slow or blocking
-  callback delays subsequent event delivery, but requests continue to be
-  processed because the event queue is separate from the response reader.
-- The event queue is ordered and unbounded. Keep callbacks short so a fast
-  producer cannot build an unbounded backlog.
+- A callback may call session methods, including `close()`. Requests continue
+  to be processed while the callback waits because stream readers never block
+  on the event queue.
+- The event queue is ordered and bounded (4,096 events / 16 MiB by default).
+  Terminal output and `lsp/stderr` are high-volume: they are dropped before
+  control events, and control events may evict queued
+  high-volume events to make room. Dropped counts/bytes are reported in
+  `droppedEvents`/`droppedBytes` on the next event delivered for the same
+  session and channel. In a pathological flood of control events, the oldest
+  queued event is evicted to keep memory bounded. Close notifications bypass
+  the limit and remain ordered after queued events. Keep callbacks short to
+  avoid output loss.
 - Transient connection loss triggers automatic reconnect and event replay;
   `OnClosed` is not called for it. Already-delivered events are deduplicated by
   `seq`.
@@ -574,8 +468,6 @@ lock or another synchronization mechanism as shown in the quick-start sample.
   initializer `FoxEditorAgentStringList()`.
 - `FoxEditorAgentEnvironment`: `set(_:value:)`, `remove(_:)`, `count()`,
   `clear()`. Create one with `FoxEditorAgentEnvironment()`.
-- `FoxEditorAgentServer`: `address`, `port`, `fingerprint`, `hostname`,
-  `version`. Only `address`, `port` and `fingerprint` are required to connect.
 - `FoxEditorAgentHostInfo`: host and agent metadata, including `agentVersion`,
   `protocolVersion`, `hostname`, `os`, `arch`, `pid`, `startedAt`,
   `uptimeSeconds` and `features`.
@@ -584,19 +476,12 @@ lock or another synchronization mechanism as shown in the quick-start sample.
   `loginPath`, `shellError`), `toolCount()`/`toolAt(_:)` and
   `lspCount()`/`lspAt(_:)`. `FoxEditorAgentDoctorToolInfo` exposes `name`,
   `available`, `path`, `version` and `error`.
-- `FoxEditorAgentFeatureSet`: boolean flags for `system`, `fs`, `lsp`,
-  `installer`, `terminal`, `task` and `forward`.
-- `FoxEditorAgentFSListResult`: `count()`, `at(_:)`, `workspaceRoot`, `path`.
-  `FSEntry` has `name`, `path`, `relativePath`, `isDir`, `isSymlink`, `size`,
-  `modTime` and `mode`.
-- `FoxEditorAgentFSReadResult`: `content` (`Data?`), `encoding`, `size`,
-  `modTime`, `mode`, `workspaceRoot`, `path`.
-- `FoxEditorAgentFSWriteResult`: `workspaceRoot`, `path`, `encoding`, `size`,
-  `modTime`.
-- `FoxEditorAgentFSWatchResult`: `watchID`, `workspaceRoot`, `path`.
-- `FoxEditorAgentServerList`: `count()`, `at(_:)`.
+- `FoxEditorAgentFeatureSet`: boolean flags for `system`, `lsp` and `terminal`.
 - `FoxEditorAgentInstallerList`, `FoxEditorAgentLSPListResult`,
-  `FoxEditorAgentTaskList`, `FoxEditorAgentTerminalList`: `count()`, `at(_:)`.
+  `FoxEditorAgentTerminalList`: `count()`, `at(_:)`.
+
+Discovery (`FoxEditorAgentServer`, `FoxEditorAgentServerList`), FS, task and
+forward result types are no longer exported.
 
 There are no exported Go slices, maps, `uint64` values or non-pointer nested
 structs in the public API because gobind cannot bind them. This is why list
@@ -632,12 +517,6 @@ do not rely on casting a caught error to that class.
 
 ### iOS
 
-- Add `NSLocalNetworkUsageDescription` to `Info.plist` when the app performs LAN
-  discovery or connects to an agent on the LAN. Without it, iOS can deny local
-  network access.
-- `DiscoverServers` uses raw multicast sockets in Go. On iOS this needs the
-  `com.apple.developer.networking.multicast` entitlement; alternatively browse
-  with native Bonjour and pass the resolved host/port to `connectEndpoint`.
 - iOS can suspend the app and close a background connection. The SDK reconnects
   automatically while the app is running and replays buffered events; if the app
   is suspended past the agent's `session_resume_seconds`, detached sessions are
@@ -645,31 +524,26 @@ do not rely on casting a caught error to that class.
   resources in that case.
 - The XCFramework is static; do not embed it.
 - App Transport Security applies to the URL Loading System. The SDK uses Go's
-  network stack with certificate pinning, so ATS exceptions are not required.
+  network stack, so ATS exceptions are not required.
 
 ### macOS
 
-- If the app uses the App Sandbox, enable the appropriate network entitlements
-  (`com.apple.security.network.client`, plus `com.apple.security.network.server`
-  when needed) for QUIC and discovery traffic.
-- Recent macOS releases apply local-network privacy to LAN traffic. Add
-  `NSLocalNetworkUsageDescription` when the app uses LAN discovery or
-  non-loopback connections.
-- Loopback `127.0.0.1` connections also use QUIC/TLS and token authentication;
-  they generally do not need the LAN permission.
+- If the app uses the App Sandbox, enable `com.apple.security.network.client`
+  for the loopback QUIC connection.
+- Loopback `127.0.0.1` connections use QUIC/TLS and token authentication; they
+  do not need the macOS local-network privacy permission.
 
-The access token grants command execution through `terminal` and `task`. Store
+The access token grants command execution through `terminal`. Store
 it in the Keychain (or the app's equivalent secure storage) and treat it like a
-credential. The SDK never writes the token to mDNS and never sends it in
-plaintext; only HMAC challenge proofs derived from the token are transmitted.
+credential. The SDK never sends the token in plaintext; only HMAC challenge
+proofs derived from the token are transmitted.
 
 ## Testing and verification
 
 The Go client package has integration tests for loopback connections, host
-information, typed channel methods, filesystem watching, terminal/task event
-streaming, LSP forwarding, installer discovery, request timeouts, callback
-reentrancy, event ordering, unexpected disconnects, LAN discovery and TLS
-pinning. Run them with:
+information, typed system/LSP/terminal methods, terminal event streaming, LSP
+forwarding, LSP install/list actions, request timeouts, callback reentrancy,
+event ordering and unexpected disconnects. Run them with:
 
 ```bash
 go test ./agent -count=1

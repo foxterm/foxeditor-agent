@@ -7,36 +7,27 @@
 [![CI](https://github.com/foxterm/foxeditor-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/foxterm/foxeditor-agent/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/foxterm/foxeditor-agent)](https://github.com/foxterm/foxeditor-agent/releases)
 
-FoxEditor Agent 是 FoxEditor 原生代码编辑器的单二进制远程开发守护进程。它通过一条经过 Token 认证的 QUIC 连接多路复用七项核心能力：
+FoxEditor Agent 是 FoxEditor 原生代码编辑器的本机回环伴随进程。FoxEditor 自行实现文件系统、搜索与 Git 功能；Agent 只提供需要访问本机进程环境的本地服务，通过一条经过 Token 认证的 QUIC 连接在 `127.0.0.1` 上多路复用三项能力：
 
 1. `system` —— 鉴权握手、主机信息、功能开关与环境体检。
-2. `fs` —— 受工作区约束的远程文件操作与递归变更监听。
-3. `lsp` —— 多工作区、多语言的 LSP 3.17 `stdio` 进程池，精确处理 `Content-Length` 帧。
-4. `installer` —— 一键把主流语言服务器安装到 `~/.foxeditor/lsp/`。
-5. `terminal` —— 完整的交互式 PTY 会话，支持 `TIOCSWINSZ` 动态调整窗口。
-6. `task` —— 流式构建/测试/Git 命令执行器，支持按进程组取消。
-7. `forward` —— 通过 QUIC 流把本机 TCP 连接转发到 Agent 可达的目标；默认只允许回环目标，可配置白名单。
+2. `lsp` —— 多工作区、多语言的 LSP 3.17 `stdio` 进程池，以及在 `~/.foxeditor/lsp/` 中安装和管理语言服务器。
+3. `terminal` —— 完整的交互式 PTY 会话，支持 `TIOCSWINSZ` 动态调整窗口。
 
-支持 **macOS（`darwin`）与 Linux 的 `amd64`、`arm64`**，以纯 Go 静态二进制交付（`CGO_ENABLED=0`），直接依赖 `quic-go`、`msgp`、`fsnotify`、`creack/pty`，以及用于 mDNS/socket 选项的 `x/net`/`x/sys`。
+支持 **macOS（`darwin`）与 Linux 的 `amd64`、`arm64`**，以纯 Go 静态二进制交付（`CGO_ENABLED=0`），直接依赖 `quic-go`、`msgp`、`fsnotify`、`creack/pty`。它只监听回环地址，不提供 LAN 监听、mDNS 发现、隧道/端口转发或远程配置档。
 
 ## 目录
 
 - [环境要求](#环境要求)
 - [快速开始](#快速开始)
 - [安全模型](#安全模型)
-- [局域网发现](#局域网发现)
 - [CLI 参考](#cli-参考)
 - [配置](#配置)
 - [环境变量](#环境变量)
 - [QUIC 协议](#quic-协议)
   - [连接与信封](#连接与信封)
   - [system 通道](#system-通道)
-  - [fs 通道](#fs-通道)
   - [lsp 通道](#lsp-通道)
-  - [installer 通道](#installer-通道)
   - [terminal 通道](#terminal-通道)
-  - [task 通道](#task-通道)
-  - [forward 通道](#forward-通道)
 - [Go Mobile 客户端 SDK](#go-mobile-客户端-sdk)
 - [错误码对照](#错误码对照)
 - [语言服务器注册表](#语言服务器注册表)
@@ -53,13 +44,12 @@ FoxEditor Agent 是 FoxEditor 原生代码编辑器的单二进制远程开发�
 - 从源码构建或使用 `--from-source` 需要 Go **1.26 或更新版本**；Release 与预编译二进制安装不需要 Go。
 - Go Mobile 客户端 SDK 还需要 macOS、完整 Xcode，以及 Go **1.26 或更新版本**；守护进程与根模块同样使用 Go 1.26 构建。
 - macOS 或 Linux，`amd64` 或 `arm64`。
-- 运行时依赖取决于所用功能：
+- 运行时依赖取决于你安装和运行的语言服务器：
   - `go` 工具链：安装 `gopls`。
   - Node.js 与 npm：安装 TypeScript、PHP、Python 以及其他 npm 语言服务器。
   - 网络访问：下载 GitHub Releases（Rust、Lua、clangd）与 npm 包。
-  - `fsnotify` 已编译进二进制，不需要额外的系统 inotify 服务。
 
-守护进程本身运行时不依赖 Go 或 Node；这些工具链只用于安装器或运行语言服务器本身。
+守护进程本身运行时不依赖 Go 或 Node；这些工具链只用于 LSP 安装器或运行语言服务器本身。
 
 ## 快速开始
 
@@ -122,12 +112,9 @@ URI: foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 位十六进制
 
 把 URI 粘贴到 FoxEditor，或手动填写主机、端口与 Token。请仅在 FoxEditor 中打开该 URI，因为它包含访问密钥。
 
-`start` 在前台运行守护进程。本机固定监听 `127.0.0.1:58920`（QUIC/TLS）；局域网默认使用随机 QUIC 端口（`lan.port: 0`），实际端口通过 mDNS 发布。本机 `host` 必须保持回环地址；如需使用固定 LAN 端口，请修改 `agent.json` 的 `lan.port`。
+`start` 在前台运行守护进程，监听 `127.0.0.1:58920`（QUIC/TLS）。`host` 必须保持回环地址；`--host` 与 `--port` 会覆盖写入 `agent.json` 的值。不存在 LAN 监听或发现端点。
 
 ```bash
-# 通过 mDNS 发现局域网 Agent，输出来自 TXT 的版本与证书指纹
-./bin/foxeditor-agent discover
-
 # 环境体检
 ./bin/foxeditor-agent doctor
 
@@ -141,66 +128,30 @@ URI: foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 位十六进制
 
 ## 安全模型
 
-- **Token 双向握手**：QUIC 连接完成 TLS 1.3 后，客户端在控制流上执行 `AuthHello → AuthChallenge → AuthFinish`；双方都证明自己知道访问 Token。Token 本身永不上线，只出现由 Token 派生的 HMAC 证明，并绑定该 QUIC 连接的 TLS exporter。
-- **随机密钥**：自动生成的 Token 由 `fxe_` 加 32 字节密码学随机数的小写十六进制组成（共 64 个十六进制字符，256 位）。
-- **文件权限**：每次加载与保存都会把 `agent.json` 收紧到 `0600`，配置目录收紧到 `0700`。
-- **防爆破**：同一源 IP 连续 5 次认证失败会锁定 60 秒；认证失败按 QUIC 对端地址统计，不信任任何转发头。
-- **全程 TLS 1.3**：本机、局域网和远端都使用 QUIC/TLS 1.3，不再有明文回环例外。服务器证书是 `~/.foxeditor/tls/` 下的自签 ECDSA 证书；客户端可以使用 mDNS TXT 中的 SHA-256 指纹固定证书，但真正的信任锚是 Token 双向证明。
-- **mDNS 发现是公开的**：mDNS 只发布实例、版本、能力、证书指纹和实际 QUIC 端口，不包含 Token。任何局域网主机都能看到服务，连接仍需 Token 认证。
-- **Token 权限很高**：持有 Token 即可通过 `terminal`、`task` 以 Agent 用户身份执行任意命令。`fs` 被限制在请求给出的 `workspaceRoot` 内，但终端/任务进程没有沙箱。请像对待 SSH 私钥一样对待 Token。
-- **轮换密钥**：`foxeditor-agent token --rotate` 会写入新 Token；正在运行的 Agent 监听 `agent.json`，自动切换到新 Token 并关闭用旧 Token 认证的连接。
-- **功能开关**：`enable_fs`、`enable_lsp`、`enable_terminal`、`enable_task`、`enable_installer` 可分别关闭对应通道，关闭后请求会收到 `feature_disabled`。`system` 始终可用。
-- **连接保活**：QUIC 每 15 秒发送 keepalive，空闲超时 60 秒；异常断开由连接上下文触发清理。
+- **双向 Token 握手。** QUIC/TLS 1.3 握手后，客户端在控制流上执行 `AuthHello → AuthChallenge → AuthFinish`，双方证明自己知道访问 Token。Token 本身从不在链路上传输，只发送由它派生、绑定到 QUIC 连接 TLS exporter 的 HMAC 证明。
+- **随机密钥。** 自动生成的 Token 为 `fxe_` 加 32 个密码学随机字节的小写十六进制编码（256 位）。
+- **文件权限。** 读取与保存都会将 `agent.json` 收紧到 `0600`，配置目录收紧到 `0700`。
+- **暴力破解防护。** 同一来源 IP 连续五次认证失败会被锁定 60 秒；失败次数按 QUIC 对端地址统计，不信任转发头。
+- **仅回环监听。** 监听地址只能是 `127.0.0.1`、`::1` 或 `localhost`；非回环 `host` 会被校验拒绝。所有连接仍使用 QUIC/TLS 1.3 与 Token 认证，不存在明文回环例外。
+- **本机 TLS 身份。** 服务器证书是 `~/.foxeditor/tls/` 下的自签名 ECDSA 证书；Token 双向证明是信任锚，该身份在升级后保留。
+- **Token 权限很大。** 持有 Token 可以通过 `terminal` 以 Agent 用户身份执行交互命令，并通过 `lsp` 启动语言服务器；终端进程没有沙箱隔离。请像对待 SSH 私钥一样对待 Token。
+- **轮换。** `foxeditor-agent token --rotate` 写入新 Token；运行中的 Agent 监听 `agent.json`，切换到新 Token 并关闭使用旧 Token 的已认证连接。
+- **功能开关。** `enable_lsp`、`enable_terminal` 可关闭对应通道，请求会收到 `feature_disabled`；`system` 始终可用。语言服务器安装与管理跟随 `enable_lsp`。已移除的旧字段（如 `enable_fs`、`lan`、`mdns`）会被忽略。
+- **连接保活。** QUIC 每 15 秒发送保活包，空闲超时 60 秒；连接丢失会触发清理。
 
-Agent 提供两个 QUIC 端点：
-
-- 本机：`127.0.0.1:58920` 固定端口，QUIC/TLS。
-- 局域网：`<LAN IP>:<QUIC 端口>`；`lan.enabled` 默认 `true`，`lan.port` 默认 `0`（随机），实际端口由 mDNS 发布。
-
-mDNS 服务：
-
-- 服务类型：`_foxeditor._udp.local.`。
-- 使用 UDP 5353 与系统 mDNSResponder/Avahi 共享绑定（`SO_REUSEADDR`/`SO_REUSEPORT`），不要独占 5353。
-- 发布 PTR、SRV、TXT、A 记录；SRV 的端口就是实际 QUIC 端口，A 记录是本机非回环 IPv4 地址。
-- TXT 字段：`id`、`proto=1`、`alpn=foxeditor`、`fp`（TLS SHA-256 指纹）、`caps`、`v`；不包含 Token。
-- 启动时探测/宣告；运行期间按 TTL 重发；关闭时发送 TTL=0 的 goodbye；接口变化时重建组播成员。
-- 随机端口和 mDNS 同时关闭时，远端客户端无法发现服务；此时应改用固定端口或手动端点。
-
-发现流程：
-
-1. Agent 启动本机固定端口和局域网随机/固定 QUIC 监听，把实际端口写入 mDNS SRV。
-2. 客户端浏览 `_foxeditor._udp.local.`，从响应中解析 SRV/TXT/A；直接使用 A 记录的 IP 和 SRV 的端口连接 QUIC，不依赖系统解析 `.local`。
-3. 客户端在 TLS 握手后执行 Token 双向挑战应答；mDNS 中的指纹是固定证书的线索，不是信任根。
-4. 发现失败时使用手动 `host:port` 和 Token。
-
-mDNS 的 5353 是协议固定端口，不能随机化；随机的是 QUIC 服务端口。若系统 mDNS 独占绑定导致 5353 不可共享，Agent 会记录错误并禁用发现，此时使用固定 QUIC 端口或手动端点。mDNS 只覆盖链路本地网络，公网访问需要固定端口、VPN 或中继。
-
-CLI：
-
-```bash
-foxeditor-agent discover
-foxeditor-agent discover --json --timeout 2s
-foxeditor-agent discover --port 5353
-```
-
-`discover` 不需要 Token，也不把 Token 写入 mDNS。Apple 客户端推荐使用原生 Bonjour 浏览（避免 iOS 原始组播 entitlement），再把 host/port 交给 Go SDK；Go/CLI/桌面端使用内置 mDNS 浏览器。
+Agent 只暴露一个 QUIC 端点：默认 `127.0.0.1:58920`，只能改为其他回环地址与端口。
 
 TLS 身份：
 
-- 首次启动即写入 `~/.foxeditor/tls/server.crt` 与 `server.key`（ECDSA P-256、自签、10 年、私钥 `0600`）；本机和局域网 QUIC 共用该身份。
-- 证书 SAN 包含主机名、`localhost`、`127.0.0.1` 和 `::1`；客户端可以固定指纹，但 Token 握手才是认证依据。
-- 同时删除这两个文件即可轮换身份；客户端需要重新发现新指纹。
-- 防火墙需要放行 UDP 5353（mDNS）和实际 QUIC UDP 端口；使用随机端口时，每次重启端口会变化；需要稳定防火墙规则时请配置固定 `lan.port`。
-
-`agent/` 中的 Go Mobile 客户端通过 `Client.DiscoverServers`（mDNS）与 `Client.Connect`（QUIC + Token）实现该流程。详见 [Go Mobile 客户端 SDK 指南](docs/client.zh-CN.md)。客户端侧远程开发流程见 [远程开发](docs/swift-package.zh-CN.md#远程开发)。
+- 首次启动会写入 `~/.foxeditor/tls/server.crt` 与 `server.key`（ECDSA P-256、自签名、10 年、私钥 `0600`）。
+- 证书 SAN 包含主机名、`localhost`、`127.0.0.1` 与 `::1`。
+- 删除两个文件即可轮换身份；本机客户端依赖 Token 握手，不需要更新发现信息。
 
 ## CLI 参考
-
 
 ```text
 foxeditor-agent start [--host HOST] [--port PORT]
 foxeditor-agent token [--rotate]
-foxeditor-agent discover [--timeout DURATION] [--json] [--token TOKEN] [--port PORT]
 foxeditor-agent lsp list
 foxeditor-agent lsp install <language>
 foxeditor-agent lsp uninstall <language>
@@ -212,53 +163,45 @@ foxeditor-agent help
 
 | 命令 | 行为 |
 | --- | --- |
-| `start` | 在前台运行本机固定 QUIC 端口和局域网 QUIC 监听，并优雅处理 `SIGINT`/`SIGTERM`。`--host` 必须是回环地址；局域网端口与 mDNS 由 `agent.json` 的 `lan`、`mdns` 部分配置。显式传入的 `--host` / `--port` 会持久化到 `agent.json`，确保之后的 `token` 输出匹配。 |
-| `token` | 输出回环 `Host`、`Port`、`Token` 和导入 `URI`。首次运行会自动创建配置文件。LAN 端点请使用 `discover`。 |
-| `discover` | 用 mDNS/DNS-SD 浏览局域网 Agent，输出来自 TXT 的 QUIC 端口、地址、版本和 TLS 指纹。`--json` 输出 JSON 数组，`--timeout` 默认 3s，`--port` 默认 5353。发现不需要 Token。 |
-| `token --rotate` | 生成并持久化新 Token。运行中的 Agent 会自动重新加载，并关闭旧连接。 |
-| `lsp list` | 列出每个语言的服务器二进制、托管安装状态、最终可用性、来源（`config`、`managed`、`path`）与解析后的路径。 |
-| `lsp install <language>` | 安装或更新语言服务器。进度写到 stderr，最终路径写到 stdout。 |
-| `lsp uninstall <language>` | 只删除 `~/.foxeditor/lsp` 下的托管文件，不影响全局 PATH 中的安装。 |
-| `doctor` | 收集操作系统、架构、主机名、Shell、登录 PATH、工具链版本以及全部语言服务器状态。`--json` 以 JSON 输出同一份报告。 |
-| `service` | 安装、卸载或查询 launchd/systemd 服务。 |
-| `version` | 输出由 `-ldflags -X main.version=...` 注入的版本、提交和构建时间。 |
+| `start` | 在前台运行回环 QUIC 端点，并优雅处理 `SIGINT`/`SIGTERM`。`--host` 必须是回环地址。显式 `--host`/`--port` 会写入 `agent.json`，之后 `token` 会输出匹配的连接信息。 |
+| `token` | 输出回环 `Host`、`Port`、`Token` 与导入 `URI`；首次使用时会创建配置文件。 |
+| `token --rotate` | 生成并保存新 Token。运行中的 Agent 会自动重新加载，并关闭旧连接。 |
+| `lsp list` | 列出每个已注册语言的服务器二进制、托管安装状态、最终可用性、来源（`config`、`managed`、`path`）与解析路径。 |
+| `lsp install <language>` | 安装或更新服务器；进度输出到 stderr，最终路径输出到 stdout。 |
+| `lsp uninstall <language>` | 只删除 `~/.foxeditor/lsp` 下的托管文件，不触碰 `PATH` 上的全局安装。 |
+| `doctor` | 收集 OS、架构、主机名、Shell、登录 PATH、工具链版本与所有语言服务器状态；`--json` 输出相同的 JSON 报告。 |
+| `service` | 安装、移除或查询 launchd/systemd 服务状态。 |
+| `version` | 输出版本、提交与构建时间（由 `-ldflags -X main.version=...` 等注入）。 |
 
-语言与接受的别名：
+`discover` 与 LAN/mDNS 选项已被有意移除。唯一的导入端点是 `token` 输出的回环 URI：
+
+```text
+foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 位十六进制字符>
+```
+
+语言及别名：
 
 ```text
 go, typescript, php, python, rust, cpp, lua, bash, yaml, json, html, css,
 markdown, dockerfile, vue, svelte, graphql, prisma, vim, sql
-golang → go；ts、js、javascript → typescript；py、python3 → python；
-rs → rust；c、c++、cc、cxx → cpp；sh、shell、shellscript → bash；
-yml → yaml；jsonc → json；htm、xhtml → html；scss、less → css；
-md → markdown；docker、containerfile → dockerfile；gql → graphql；
+golang → go; ts, js, javascript → typescript; py, python3 → python;
+rs → rust; c, c++, cc, cxx → cpp; sh, shell, shellscript → bash;
+yml → yaml; jsonc → json; htm, xhtml → html; scss, less → css;
+md → markdown; docker, containerfile → dockerfile; gql → graphql;
 vimscript → vim
 ```
 
 ## 配置
 
-默认位置：`~/.foxeditor/agent.json`。设置 `FOXEDITOR_HOME` 可以重定向整个配置目录（测试与多实例场景使用）。
+默认位置：`~/.foxeditor/agent.json`。设置 `FOXEDITOR_HOME` 可整体迁移配置目录（用于测试或多实例）。
 
 ```json
 {
   "host": "127.0.0.1",
   "port": 58920,
-  "lan": {
-    "enabled": true,
-    "host": "0.0.0.0",
-    "port": 0
-  },
-  "mdns": {
-    "enabled": true
-  },
   "token": "fxe_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "enable_fs": true,
   "enable_lsp": true,
   "enable_terminal": true,
-  "enable_task": true,
-  "enable_installer": true,
-  "enable_forward": true,
-  "forward_allow_hosts": [],
   "session_resume_seconds": 300,
   "lsp": {
     "go": {
@@ -274,93 +217,88 @@ vimscript → vim
 }
 ```
 
-字段说明：
+字段含义：
 
 | 字段 | 说明 |
 | --- | --- |
-| `host`、`port` | 本机监听地址。`host` 必须是回环地址（`127.0.0.1`、`::1` 或 `localhost`），缺省值分别为 `127.0.0.1` 和 `58920`。 |
-| `lan.enabled` | 启用局域网 QUIC 监听和 mDNS 发布。默认 `true`。 |
-| `lan.host` | 局域网 QUIC 绑定地址，默认 `0.0.0.0`（所有网卡）。 |
-| `lan.port` | 局域网 QUIC 端口。默认 `0` 表示由内核随机分配，实际端口通过 mDNS SRV 发布；配置非 0 即为固定端口。固定端口不得与本机 `port` 相同。 |
-| `mdns.enabled` | 是否发布 mDNS/DNS-SD 服务。默认 `true`。mDNS 端口固定为 UDP 5353。 |
-| `token` | 访问密钥。缺失时会自动生成并写回。 |
-| `enable_fs`、`enable_lsp`、`enable_terminal`、`enable_task`、`enable_installer`、`enable_forward` | 各通道开关，默认均为 `true`。不完整配置中缺失的字段仍默认为 `true`。 |
-| `forward_allow_hosts` | 端口转发允许的额外目标主机列表。回环目标（`127.0.0.1`、`::1`、`localhost`）始终允许；`"*"` 允许任意主机。默认空列表。 |
-| `session_resume_seconds` | 断线后保留终端、LSP、任务与文件监听逻辑会话以便重新接入的秒数。默认 `300`；配置为 0 时也使用默认值。 |
-| `lsp` | 可选的按语言覆盖配置，键可以是规范语言 ID 或别名。 |
+| `host`、`port` | 本机监听地址。`host` 必须是回环地址（`127.0.0.1`、`::1` 或 `localhost`）；缺省值为 `127.0.0.1` 与 `58920`。 |
+| `token` | 访问 Token；缺失时会自动生成并写回。 |
+| `enable_lsp` | 开启 LSP 通道（包括语言服务器安装与管理动作）；默认 `true`。 |
+| `enable_terminal` | 开启终端通道；默认 `true`。 |
+| `session_resume_seconds` | 分离后的终端与 LSP 会话保留多久等待重连；默认 `300`，零值使用默认值。 |
+| `lsp` | 按规范语言 ID 或别名索引的可选服务器覆盖配置。 |
 
 LSP 覆盖语义：
 
-- `command` 可以是绝对路径、`~/...`、相对于用户主目录的路径，或登录 PATH 中的裸命令名。如果该命令不可用，会继续回退到托管二进制，再回退到登录 PATH，而不是直接失败。
-- 省略 `args` 会使用内置默认参数（例如 TypeScript/PHP/Python 的 `--stdio`）；显式写 `"args": []` 表示不添加任何参数。
-- `env` 会合并进继承的环境变量。如果包含 `env.PATH`，它会替换服务器进程的 PATH；否则使用登录 Shell 的 PATH 加托管 `bin` 目录。
-- `lsp` 在启动时读取，修改后请重启 Agent。
+- `command` 可以是绝对路径、`~/...` 路径、相对路径（相对用户主目录）或登录 PATH 中的命令名。不可用时会退回到托管二进制与登录 PATH，而不是直接失败。
+- 省略 `args` 使用内置默认参数（例如 TypeScript/PHP/Python 的 `--stdio`）；提供 `"args": []` 表示显式不传参数。
+- `env` 会合并到继承环境中；如果包含 `env.PATH`，则替换服务器进程的 PATH，否则使用登录 Shell PATH 加上托管 `bin` 目录。
+- `lsp` 在启动时读取；修改后请重启 Agent。
 
 启动与持久化：
 
-- 配置文件不存在时，写入带新 Token 的默认配置。
-- JSON 非法时返回错误并保留原文件。
-- 缺少 Token 时自动生成并保存。
-- 每次加载都会重新把文件权限设置为 `0600`。
-- 配置写入是原子的（临时文件、`fsync`、rename）。
-- 缺失或不完整的 `lan`/`mdns` 对象会继承默认值；`lan.port = 0` 表示随机端口。
+- 文件不存在时会写入带新 Token 的默认配置。
+- 非法 JSON 会报错且不覆盖原文件。
+- 缺失 Token 会自动生成并保存。
+- 每次读取都会把文件权限重新收紧为 `0600`。
+- `agent.json` 使用原子写入（临时文件、`fsync`、rename）。
+- 旧文件可能仍包含 `lan`、`mdns`、`enable_fs`、`enable_task`、`enable_installer`、`enable_forward`、`forward_allow_hosts`。读取时会忽略，下一次显式保存（如 `token --rotate`）会将其移除。非回环 `host` 仍会报校验错误，不会被默默改写。
 
 ## 环境变量
 
-| 变量 | 使用者 | 用途 |
+| 变量 | 使用方 | 用途 |
 | --- | --- | --- |
-| `FOXEDITOR_HOME` | Agent、CLI | 覆盖 `~/.foxeditor`，用于配置、LAN TLS 身份与语言服务器安装（服务日志仍位于服务账户的主目录下）。 |
-| `SHELL` | Shell 发现 | 优先使用的登录 Shell；不可用时回退到账户数据库，再回退到 `/bin/sh`。 |
-| `GITHUB_TOKEN` | 安装器 | 查询 GitHub Releases API 获取最新 Tag 时的可选 Token。下载地址本身是公开的。 |
+| `FOXEDITOR_HOME` | agent、CLI | 覆盖 `~/.foxeditor`，用于配置、本机 TLS 身份与 LSP 安装（服务日志仍位于服务账号的主目录）。 |
+| `SHELL` | Shell 发现 | 首选登录 Shell；回退到账号数据库，再回退到 `/bin/sh`。 |
+| `GITHUB_TOKEN` | LSP 安装器 | 查询 GitHub Releases 时可选使用的 Token；下载 URL 本身是公开的。 |
 | `FOXEDITOR_AGENT_PREFIX` | 安装脚本 | 安装目录。 |
 | `FOXEDITOR_AGENT_BINARY` | 安装脚本 | 预编译二进制路径或 HTTP(S) URL。 |
-| `FOXEDITOR_AGENT_REPO` | 安装脚本 | `--from-source` 不在源码目录运行时克隆的源码仓库 URL。 |
-| `FOXEDITOR_AGENT_SOURCE_REF` | 安装脚本 | `--from-source` 可选克隆的分支或 Tag。 |
-| `FOXEDITOR_AGENT_RELEASE_URL` | 安装脚本 | 发布归档所在目录，例如 `https://github.com/foxterm/foxeditor-agent/releases/latest/download`。 |
-| `FOXEDITOR_AGENT_VERSION` | 安装脚本 | 从源码构建时注入的版本号。 |
-| `FOXEDITOR_AGENT_SHA256` | 安装脚本 | 下载二进制或归档的可选期望 SHA-256。 |
+| `FOXEDITOR_AGENT_REPO` | 安装脚本 | `--from-source` 在源码目录外运行时要克隆的仓库 URL。 |
+| `FOXEDITOR_AGENT_SOURCE_REF` | 安装脚本 | `--from-source` 可选克隆的分支或标签。 |
+| `FOXEDITOR_AGENT_RELEASE_URL` | 安装脚本 | Release 归档的基础 URL，例如 `https://github.com/foxterm/foxeditor-agent/releases/latest/download`。 |
+| `FOXEDITOR_AGENT_VERSION` | 安装脚本 | 源码构建时嵌入的版本号。 |
+| `FOXEDITOR_AGENT_SHA256` | 安装脚本 | 可选，下载二进制或归档的预期 SHA-256。 |
 
-Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使守护进程由 launchd/systemd 启动，也能看到 nvm、Homebrew、asdf、mise 等环境。每个连接会缓存查询结果；查询失败时回退到进程自身的 PATH。
+Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使守护进程由 launchd/systemd 启动，也能看到 nvm、Homebrew、asdf、mise 等配置。查询结果按连接缓存；失败时回退到当前进程 PATH。
 
 ## QUIC 协议
 
 ### 连接与信封
 
 - 传输：QUIC（`quic-go`），ALPN `foxeditor`，TLS 1.3；0-RTT 关闭。
-- 本机端点：`127.0.0.1:58920`；局域网端点由 mDNS 或手动配置。
+- 端点：配置的回环地址，默认 `127.0.0.1:58920`。
 - 每条客户端连接是一条 QUIC 连接；客户端发起流：
   - 控制流：Token 认证、连接级消息和事件；
-  - 会话流：每个终端、LSP、任务或文件监听一条；
+  - 会话流：每个终端、LSP 会话或 LSP 安装一条；
   - RPC 流：无状态请求一条。
 - 流内帧是 4 字节大端长度加上 msgp 编码的 `protocol.Message`。认证与控制消息同样使用 msgp。
 - `Message` 的字段包括 `type`、`flags`、`payloadFormat`、`id`、`channel`、`action`、`sessionId`、`language`、`workspaceRoot`、响应状态（`ok`、`errorCode`、`errorMessage`）、`seq` 与 `payload`。请求 `id` 由客户端生成 UUID，响应复用 `id`、`channel` 和 `action`。
-- 外层帧、认证、控制消息和全部通道 payload 均使用 msgp。`system`、`fs`、`lsp`、`installer`、`terminal`、`task`、`forward` 使用由 `internal/protocol` 生成的类型化结构；下表中的 JSON 片段只说明字段名与语义，不代表线缆编码。按 LSP 自身要求，`lsp` 的 `message` 请求 payload 与 message 事件保持原始 JSON-RPC。协议不提供通用 JSON 请求 API。
+- 外层帧、认证、控制消息和全部通道 payload 均使用 msgp。只存在 `system`、`lsp`、`terminal` 三个通道，均使用由 `internal/protocol` 生成的类型化结构；下表中的 JSON 片段只说明字段名与语义，不代表线缆编码。按 LSP 自身要求，`lsp` 的 `message` 请求 payload 与 message 事件保持原始 JSON-RPC。协议不提供通用 JSON 请求 API。
 - 成功响应设置 `ok`；失败时响应消息带 `ok: false` 与 `errorCode`/`errorMessage`，类型化 `ErrorResponse` payload 中带有相同错误码和消息。
 - 会话级事件带递增的 `seq`。Agent 为每个逻辑会话保留有界重放缓冲，重连后可按序号重放事件。
 - 服务端主动事件没有 `id`，通过 `channel`、`action`、`sessionId` 关联。
-- 启动类请求的响应之后可能立即出现事件；客户端应按 `sessionId` 缓冲，不要假设启动响应一定是第一条消息。
-- 同一会话的请求在会话流上按顺序处理；RPC 流并发。文件操作中需要先后依赖的请求，请等待前一个响应。
+- 启动与安装请求的响应之后可能立即出现事件；客户端应按 `sessionId` 缓冲，不要假设响应一定是第一条消息。
+- 同一会话的请求在会话流上按顺序处理；RPC 流并发。
 - 连接建立后服务端在控制流发送 `system` / `ready`，包含 `authenticated: true`、功能开关与主机信息。Token 校验已由 QUIC 认证握手完成。
-- 限制：单条消息 160 MiB；文件读写 64 MiB；LSP 负载 128 MiB；LSP 头部 64 KiB；终端宽高上限 1000 × 1000。
-- 关闭 QUIC 连接会解绑其逻辑会话；PTY、任务、LSP 子进程与监听会在恢复窗口内继续存活，超时后才终止。
+- 限制：单条消息 160 MiB；LSP 负载 128 MiB；LSP 头部 64 KiB；终端宽高上限 1000 × 1000。
+- 关闭 QUIC 连接会解绑其逻辑会话；PTY、LSP 子进程（包括安装任务）会在恢复窗口内继续存活，超时后才终止。
 
 ### 会话恢复
 
-- 终端、LSP、任务、文件监听与安装进度等逻辑会话由 Agent 服务而不是某条 QUIC 连接持有。
+- 终端、LSP 与 LSP 安装等逻辑会话由 Agent 服务而不是某条 QUIC 连接持有。
 - 传输断开后，客户端会自动重连，并对每个已知会话发送 `system` / `resume` 和最后收到的事件序号。缓冲事件按顺序重放，已见过的序号会被忽略。
 - 终端输入请求带每会话输入序号。重连后的重试复用同一序号，Agent 最多只把字节写入 PTY 一次。
-- 断开的会话保留 `session_resume_seconds`（默认 300）秒，之后其 PTY、LSP 进程、任务、监听与重放缓冲会被终止。
-- 传输断开时本机端口转发会被关闭，重连后请重新打开。逻辑会话不会在 Agent 进程重启后保留。
+- 断开的会话保留 `session_resume_seconds`（默认 300）秒，之后其 PTY、LSP 进程、安装进度流与重放缓冲会被终止。
+- 逻辑会话不会在 Agent 进程重启后保留。
 - 服务端主动关闭连接（例如 Token 轮换或服务停止）会关闭 Session 并触发 `OnClosed`，而不是自动重连。
 
 ### system 通道
-
 
 | 动作 | payload | 结果 |
 | --- | --- | --- |
 | `auth`、`hello` | `{}` | 主机信息，另带 `authenticated: true`。 |
 | `info` | `{}` | 同上。 |
-| `features` | `{}` | `{"ok": true, "features": {"system": true, "fs": true, ...}}`。 |
+| `features` | `{}` | `{"ok": true, "features": {"system": true, "lsp": true, "terminal": true}}`。 |
 | `ping` | `{}` | 类型化 `PingResult`，包含 `ok` 与 UTC `time`。 |
 | `doctor` | `{}` | 类型化 `DoctorReport`，包含平台、Shell、工具链和语言服务器状态。 |
 | `resume` | `{sessionId, lastSeq}` | 类型化 `SessionResumeResult`，包含 `accepted`、序号范围、重放数量与缺失数量。 |
@@ -368,70 +306,6 @@ Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使
 主机信息字段：`agentVersion`、`protocolVersion`（`"1.0"`）、`hostname`、`os`、`arch`、`pid`、`startedAt`、`uptimeSeconds`、`features`。不包含 Token。
 
 `system` / `ready` 每个连接只发送一次，字段与 `auth` 相同。
-
-### fs 通道
-
-路径被限制在请求的 `workspaceRoot`（信封顶层，或 `payload.workspaceRoot`）内；两者都未提供时使用用户主目录。相对路径相对于该根目录解析，支持 `~` 展开。符号链接会被解析并再次校验，真实目标位于工作区外时返回 `outside_workspace`。删除/重命名源路径时，操作对象是最后一级符号链接本身，不会跟随目标。
-
-| 动作 | payload | 结果/说明 |
-| --- | --- | --- |
-| `list` | `{"path": ".", "includeIgnored": false}` | 只返回直接子项。`includeIgnored` 可显示重型目录；前端可对子目录再次 `list` 实现按需展开。 |
-| `read` | `{"path": "src/main.go", "encoding": "utf8"}` | `encoding` 为 `utf8`（默认）或 `base64`。用 UTF-8 读取非 UTF-8 字节会返回 `invalid_encoding`，此时请使用 `base64`。 |
-| `write` | `{"path": "src/main.go", "content": "...", "encoding": "utf8"}` | 自动创建父目录。已有文件保留原权限位，新文件使用 `0644`。通过临时文件 + rename 原子替换。 |
-| `mkdir` | `{"path": "a/b"}` | 等价于递归创建目录。 |
-| `rename` | `{"from": "a.txt", "to": "b.txt", "overwrite": false}` | `overwrite` 默认 `false`；即使为 `true` 也拒绝覆盖目录。 |
-| `delete` | `{"path": "dir", "recursive": true}` | 文件与符号链接不需要标志；目录必须传 `recursive: true`。删除符号链接只删除链接本身。工作区根目录不能删除。 |
-| `watch` | `{"path": ".", "id": "可选监听 ID"}` | 递归监听目录。返回 `ok`、`watchId`、`workspaceRoot` 与 `path`。监听 ID 依次取自 `payload.id`、`payload.watchId`、信封 `sessionId`、payload `sessionId`，都没有时自动生成。 |
-| `unwatch` | `{"id": "watch-id"}`（或上述任意 ID 来源） | 停止监听。 |
-
-`list` 结果：
-
-```json
-{
-  "ok": true,
-  "workspaceRoot": "/abs/workspace",
-  "path": "/abs/workspace",
-  "entries": [
-    {
-      "name": "src",
-      "path": "/abs/workspace/src",
-      "relativePath": "src",
-      "isDir": true,
-      "isSymlink": false,
-      "size": 96,
-      "modTime": "2026-01-02T03:04:05Z",
-      "mode": "drwxr-xr-x"
-    }
-  ]
-}
-```
-
-`read` 返回 `path`、`workspaceRoot`、`encoding`、`content`（类型化 payload 中为原始字节）、`size`、`modTime`、`mode`。`encoding` 表示文件的解释方式，调用方不需要再自行 Base64 解码。`write` 返回 `path`、`workspaceRoot`、`encoding`、`size`、`modTime`。
-
-默认忽略的目录（`includeIgnored` 为 true 时除外）：`.git`、`node_modules`、`vendor`、`dist`、`build`、`target`、`.next`、`.nuxt`、`.venv`、`venv`、`__pycache__`、`.idea`、`.cache`、`.turbo`、`coverage`、`.gradle`、`.mypy_cache`、`.pytest_cache`、`Pods`、`.dart_tool`。目录监听同样不会进入这些目录。如果监听路径本身就是被忽略名称的目录，该根目录仍会被监听，只跳过被忽略的后代。
-
-变更事件在 150ms 内防抖合并，格式示例：
-
-```json
-{
-  "channel": "fs",
-  "action": "changed",
-  "sessionId": "watch-id",
-  "workspaceRoot": "/abs/workspace",
-  "payload": {
-    "ok": true,
-    "watchId": "watch-id",
-    "workspaceRoot": "/abs/workspace",
-    "path": "/abs/workspace",
-    "changes": [
-      {"path": "/abs/workspace/a.txt", "relativePath": "a.txt", "op": "create"}
-    ],
-    "time": "2026-01-02T03:04:05Z"
-  }
-}
-```
-
-`op` 是 `create`、`write`、`remove`、`rename`、`chmod` 中的一项或多项，多项用 `|` 连接；同一路径在一个窗口内的多次操作会合并。监听器自身错误使用通道 `fs`、动作 `error`、错误码 `watch_error`。
 
 ### lsp 通道
 
@@ -443,6 +317,9 @@ Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使
 | `message`、`send`、`request`、`notify` | 信封 `sessionId`；`payload` 必须是**完整的 LSP JSON 消息**（不带 `Content-Length` 头，也不加包装对象）。 | 写入 stdin 后返回 `{"ok": true, "bytes": N}`。 |
 | `stop`、`close` | 信封 `sessionId`。 | 向进程组发送 `SIGTERM`、关闭 stdin，等待最多 2 秒后发送 `SIGKILL`。返回 `{"ok": true, "sessionId", "stopped": true}`。 |
 | `list` | — | `{"ok": true, "sessions": [...]}`，包含 `sessionId`、`language`、`workspaceRoot`、`command`、`pid`、`source`、`startedAt`。 |
+| `install` | 顶层 `language`（必填）。可选 `sessionId` 会回显到进度事件中。 | 阻塞直到安装结束，同时持续推送进度。最终响应 `{"ok": true, "language", "binary", "path", "binaries"}`。 |
+| `uninstall` | 顶层 `language`（必填）。 | `{"ok": true, "language", "removed": true, "removedPaths": [...]}`。只删除托管文件。 |
+| `languages`、`status` | `{}` | `{"ok": true, "languages": [...]}`，包含注册表与安装状态。 |
 
 语言服务器查找优先级：
 
@@ -497,15 +374,17 @@ id=4fe3... channel=lsp action=start sessionId=go-1 language=go workspaceRoot=/Us
 id=1a77... channel=lsp action=message sessionId=go-1 payload={"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"file:///Users/me/project","capabilities":{}}}
 ```
 
-### installer 通道
+#### 语言服务器安装
+
+安装与管理是 LSP 通道上的动作（原先独立的 `installer` 通道已移除）。`list` 仍用于查询正在运行的 LSP 会话；注册表查询请使用 `languages`（或 `status`）。
 
 | 动作 | 信封/payload | 结果 |
 | --- | --- | --- |
 | `install` | 顶层 `language`（必填）。可选 `sessionId` 会回显到进度事件中。 | 阻塞直到安装结束，同时持续推送进度。最终响应 `{"ok": true, "language", "binary", "path", "binaries"}`。 |
 | `uninstall` | 顶层 `language`（必填）。 | `{"ok": true, "language", "removed": true, "removedPaths": [...]}`。只删除托管文件。 |
-| `list`、`status` | — | `{"ok": true, "languages": [...]}`。每项包含 `language`、`name`、`description`、`binary`、`method`、`installed`（托管安装是否存在）、`available`（按正常查找顺序是否可用）、`source`、`path`、`defaultArgs`、`requirements`、`repo`。 |
+| `languages`、`status` | `{}` | `{"ok": true, "languages": [...]}`。每项包含 `language`、`name`、`description`、`binary`、`method`、`installed`（托管安装是否存在）、`available`（按正常查找顺序是否可用）、`source`、`path`、`defaultArgs`、`requirements`、`repo`。 |
 
-进度事件使用通道 `installer`、动作 `progress`，类型化字段为 `ok`、`language`、`percent`、`status`、`done` 与 `error`（例如 `language: "typescript"`、`percent: 50`、`status: "npm: added 3 packages"`）。
+进度事件使用通道 `lsp`、动作 `progress`，类型化字段为 `ok`、`language`、`percent`、`status`、`done` 与 `error`（例如 `language: "typescript"`、`percent: 50`、`status: "npm: added 3 packages"`）。
 
 最终成功或失败事件带 `done: true`。失败事件还包含 `error`；请求本身最终仍返回 `ok: false` 的错误负载。百分比单调递增；日志类状态可能重复同一百分比。有 `Content-Length` 时下载报告真实字节进度。同一语言的安装在守护进程内串行化，不同语言可以并行。
 
@@ -558,54 +437,9 @@ id=1a77... channel=lsp action=message sessionId=go-1 payload={"jsonrpc":"2.0","i
 - 同一会话的终端动作按到达顺序处理。
 - 关闭 QUIC 连接会解绑 PTY 会话；会话在恢复窗口内继续存在，重连后可重新接入。显式 close、恢复超时或 Agent 关闭才会关闭 PTY 并回收进程组。
 
-### task 通道
-
-本通道的请求、响应和事件 payload 使用类型化 msgp；下表用 JSON 形式说明字段结构，仅表示字段语义，不是线缆编码。
-
-| 动作 | payload | 结果 |
-| --- | --- | --- |
-| `run`、`start` | `{"command": "go test ./...", "cwd": "...", "env": {...}, "shell": "/bin/zsh"}`。省略 `args` 时由登录 Shell 以 `-lc` 执行 `command`；存在 `args`（包括 `[]`）时直接 exec `command` + 参数。 | 立即确认：`{"ok": true, "sessionId", "pid", "command", "mode", "cwd"}`。 |
-| `exec` | `{"command": "go", "args": ["test", "./..."], "cwd": "..."}`。 | 始终直接 exec；`args` 可选。 |
-| `cancel` | `{"sessionId": "task-1"}`。 | 向整个进程组发送 `SIGTERM`，2 秒后仍存活则 `SIGKILL`。立即返回，随后推送 `exit` 事件。 |
-| `list` | — | `{"ok": true, "tasks": [...]}`，包含 `sessionId`、`command`、`mode`、`cwd`、`pid`、`startedAt`。 |
-
-细节：
-
-- 任务在独立进程组中启动。`cancel`、恢复超时与 Agent 关闭会向整个进程组发信号，因此构建工具与 Shell 子进程都会被包含。仅传输断开不会取消任务。
-- `stdin` 为 `/dev/null`；交互式程序请使用 `terminal`。
-- 提供 `workspaceRoot` 时 `cwd` 默认为工作区，否则默认为主目录。允许工作区外的绝对 `cwd`，因为任务/终端命令本身没有沙箱。
-- 直接模式下不带斜杠的可执行文件通过登录 Shell PATH 解析。`env` 在 PATH 设置之后合并覆盖。
-- 输出事件使用通道 `task`、动作 `output`，payload 为类型化 msgp，包含 `stream`（`stdout` 或 `stderr`）、`data`（原始字节）和 `encoding: "binary"`。
-- 最终事件为 `task` / `exit`，payload 为 `{"ok": true, "exitCode": N, "signal": "..."}`。被信号终止的进程报告 `128 + signal` 并设置 `signal`。两个输出流会在 `exit` 之前尽量排空（有界等待，之后关闭管道）。
-- `run` / `exec` 立即确认启动；最终退出码必须通过事件获取。
-- 同一会话的任务动作按到达顺序处理，因此 `run` 后立刻 `cancel` 的顺序会得到保留。
-
-### forward 通道
-
-端口转发让客户端把本机 TCP 监听连接到 Agent 可达的目标。目标必须先通过配置白名单：默认只允许回环；`forward_allow_hosts` 可以增加主机，`"*"` 允许任意主机。
-
-| 动作 | payload | 结果 |
-| --- | --- | --- |
-| `open` | `{"host": "127.0.0.1", "port": 8080}` | 返回 `{"ok": true, "tunnelId": "..."}`。 |
-| `close` | `{"tunnelId": "..."}` | 移除隧道。 |
-| `list` | `{}` | 列出当前连接的隧道。 |
-
-建立转发后，客户端为每个本地 TCP 连接新开一条 QUIC 双向流，首条消息是 `forward/connect`，`sessionId` 为 `tunnelId`；服务端返回确认后，该流改为承载 `data` 与 `tunnelEnd` 二进制帧，并桥接到目标 TCP。数据流使用 QUIC 原生流控。
-
-Go/Go Mobile SDK：
-
-```go
-forward, err := session.ForwardTCP("127.0.0.1", 8080, "127.0.0.1", 0)
-if err != nil { return err }
-defer forward.Close()
-fmt.Println(forward.LocalAddress())
-```
-
-`ForwardTCP` 返回 `Forward`，提供 `LocalAddress()`、`LocalPort()` 和 `Close()`。客户端监听默认绑定回环；需要让其他设备访问本机转发端口时应显式传入监听地址，并自行评估网络暴露面。
-
 ## Go Mobile 客户端 SDK
 
-公开的 `agent/` 包是守护进程的 Go 客户端，面向 Go Mobile 绑定设计。`make client` 会把它构建为 `dist/FoxEditorAgent.xcframework`，包含 iOS 真机、iOS 模拟器与 macOS 切片。SDK 实现了 mDNS 发现、QUIC/TLS 与 Token 双向认证、可选证书固定、请求/响应关联与有序事件分发，并为七个通道提供类型化方法（含端口转发）。
+公开的 `agent/` 包是本机 Agent 的 Go 客户端，面向 Go Mobile 绑定设计。`make client` 会把它构建为 `dist/FoxEditorAgent.xcframework`，包含 iOS 真机、iOS 模拟器与 macOS 切片。SDK 处理本机 QUIC/TLS 与 Token 双向认证、请求/响应关联、有序事件分发、自动重连/会话恢复和有界事件队列，并暴露 `system`、`lsp`、`terminal` 三个通道，包括通过 LSP 安装与管理语言服务器。
 
 构建客户端需要 macOS、完整 Xcode，以及 `mobilebuild/` 模块所需的 Go 1.26 或更新版本；守护进程与根模块同样使用 Go 1.26 构建。先安装一次匹配的 Go Mobile 工具，然后构建：
 
@@ -648,8 +482,6 @@ targets: [
 
 包标识为 `foxeditor-agent`，产品名为 `FoxEditorAgent`。manifest 声明 iOS 14.0 与 macOS 14.0，并要求 Swift 6.0 工具链（Xcode 16 或更新版本）。XCFramework 已提交在 `dist/` 下，因此新克隆的仓库可直接解析该 package，并可作为本地包或指向本仓库的 Git 依赖使用。预编译框架包含 iOS 真机、iOS 模拟器与 macOS 切片；不包含 Mac Catalyst、tvOS、watchOS 与 visionOS。使用方不需要 Go 或 gomobile。修改 Go 客户端后请用 `make client` 重新构建并提交结果。
 
-远程开发（Agent 局域网配置、发现/TLS、打开远程目录、目录与文件读写、变更监听、LSP、终端与任务）见 [远程开发](docs/swift-package.zh-CN.md#远程开发)。
-
 默认 Swift 类前缀为 `FoxEditorAgent`，事件处理器协议为 `FoxEditorAgentEventHandlerProtocol`。生成的构造器 `FoxEditorAgentClient(token)` 与顶层函数 `FoxEditorAgentNewClient(token)` 都是可选的。最小回环连接示例：
 
 ```swift
@@ -674,13 +506,21 @@ func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
 }
 ```
 
-- 连接其他机器时使用 `try client.discoverServers(0, timeoutMilliseconds: 3000)` 与 `try client.connect(server, handler: events)`。发现通过 mDNS 进行，mDNS 不携带 Token；`connect` 使用 QUIC/TLS 并执行 Token 双向握手。TXT 中有指纹时固定证书，没有指纹时仍由 Token 握手认证。
+App 相关的 SDK 能力：
+
+- Client：`connectLocal(port:handler:)`、`setConnectTimeoutMilliseconds`。不存在发现 API，也不存在远程端点连接 API。
+- System：`host()`、`info()`、`features()`、`ping()`、`doctor()`。
+- LSP：`startLSP`、`sendLSPMessage`、`stopLSP`、`listLSP`；语言服务器管理保留公开方法名 `installLanguage`、`uninstallLanguage`、`listInstallerLanguages`，但通过 LSP 通道动作 `install`、`uninstall`、`languages` 路由。
+- Terminal：`createTerminal`、`sendTerminalInput`、`sendTerminalText`、`resizeTerminal`、`closeTerminal`、`listTerminals`。
+- 事件：`channel` 为 `system`、`lsp` 或 `terminal`；LSP 安装进度使用通道 `lsp`、动作 `progress`，带 `percent`、`status`、`done`、`errorMessage`。`droppedEvents`/`droppedBytes` 表示 SDK 有界队列丢弃的事件数量与字节数。
+- FeatureSet 字段：`system`、`lsp`、`terminal`。FS、task、forward、installer 通道与发现相关 API/类型已被有意移除。
+
 - 网络调用会阻塞调用线程，请在主线程之外调用。事件回调在后台 goroutine 上串行执行，UI 更新应切回主队列。回调中可以调用 Session 方法，包括 `close()`。
 - `OnClosed` 只用于意外断连；显式调用 `session.close()` 不会触发它。Session 只能使用一次；`Client` 可以创建多个 Session。
 - 类型化方法会把协议失败桥接为 `NSError`，消息格式为 `"<code>: <message>"`。稳定错误码是第一个 `": "` 之前的前缀；应用需要精确错误码时可据此解析，不要依赖完整消息文本。
-- iOS 以及 macOS 的局域网使用需要 `NSLocalNetworkUsageDescription`；启用沙盒的 macOS 应用还需开启 `com.apple.security.network.client` 权限。
+- 启用沙盒的 macOS 应用连接回环 Agent 时，需要开启 `com.apple.security.network.client` 权限。
 
-完整的 Swift API、发现/TLS 流程、错误处理、回调规则与平台说明见 [Go Mobile 客户端 SDK 指南](docs/client.zh-CN.md)。Package 接入见 [Swift Package 指南](docs/swift-package.zh-CN.md)。
+完整的 Swift API、错误处理、回调规则与平台说明见 [Go Mobile 客户端 SDK 指南](docs/client.zh-CN.md)。Package 接入见 [Swift Package 指南](docs/swift-package.zh-CN.md)。
 
 ## 错误码对照
 
@@ -692,31 +532,22 @@ func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
 
 | 错误码 | 分类 | 默认英文信息 |
 | --- | --- | --- |
-| `already_exists` | filesystem | The target already exists. |
 | `canceled` | protocol | The request was canceled. |
 | `closed` | session | The relevant manager or pool is closed. |
-| `command_not_found` | task | The command was not found or is not executable. |
 | `download_failed` | installer | The download failed. |
 | `feature_disabled` | protocol | This feature is disabled in the agent configuration. |
-| `file_too_large` | filesystem | The file exceeds the configured size limit. |
 | `install_failed` | installer | The language server installation failed. |
 | `internal` | protocol | The agent encountered an internal error. |
-| `invalid_encoding` | filesystem | The requested encoding is invalid or the content cannot be decoded. |
 | `invalid_language` | lsp | The requested language is not supported. |
-| `invalid_path` | filesystem | The supplied path is invalid. |
 | `invalid_request` | protocol | The request is invalid. |
-| `io_error` | filesystem | A filesystem operation failed. |
-| `is_directory` | filesystem | The path is a directory. |
 | `lsp_error` | lsp | The language server reported an error. |
 | `missing_toolchain` | installer | A required build or package tool is not installed. |
-| `not_directory` | filesystem | The path is not a directory. |
-| `not_found` | filesystem | The requested resource was not found. |
+| `not_found` | session | The requested resource was not found. |
 | `not_installed` | installer | The language server is not installed in the managed directory. |
-| `outside_workspace` | filesystem | The resolved path is outside the workspace root. |
-| `permission_denied` | filesystem | Permission to access the path was denied. |
 | `pool_limit_reached` | lsp | The maximum number of LSP processes for this connection has been reached. |
 | `rate_limited` | auth | Too many failed authentication attempts. Try again later. |
 | `resize_failed` | terminal | The terminal could not be resized. |
+| `resource_exhausted` | session | A connection resource limit has been reached. |
 | `server_not_found` | lsp | The language server executable was not found. |
 | `session_exists` | session | A session with this id already exists. |
 | `session_not_found` | session | No session exists with this id. |
@@ -726,12 +557,9 @@ func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
 | `unsupported_action` | protocol | The requested action is not supported by this channel. |
 | `unsupported_channel` | protocol | The requested channel is not supported. |
 | `unsupported_target` | installer | The current OS/architecture is not supported by this operation. |
-| `watch_error` | filesystem | The filesystem watcher reported an error. |
-| `watch_exists` | filesystem | A filesystem watch with this id already exists. |
-| `watch_not_found` | filesystem | No filesystem watch exists with this id. |
 | `write_failed` | session | Data could not be written to the process. |
 
-HTTP 升级失败同样使用这些错误码（`unauthorized`、`rate_limited`），通道错误事件也使用它们（`watch_error`、`lsp_error`）。在 Go 中，`protocol.ErrorCodeSpecs()` 返回完整对照表，`protocol.DefaultErrorMessage(code)` 解析默认信息；未知错误码回退为 `An unknown error occurred.`。
+通道错误事件也使用这些错误码（例如 `lsp_error`）。在 Go 中，`protocol.ErrorCodeSpecs()` 返回完整对照表，`protocol.DefaultErrorMessage(code)` 解析默认信息；未知错误码回退为 `An unknown error occurred.`。
 
 ## 语言服务器注册表
 
@@ -848,9 +676,9 @@ rm -f "${FOXEDITOR_AGENT_PREFIX:-$HOME/.foxeditor/bin}/foxeditor-agent"
 rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"
 ```
 
-这会删除 `agent.json`（包含访问 Token）、`tls/`（LAN TLS 身份）、`lsp/` 下托管的语言服务器、存在时的日志，以及使用默认前缀的一行脚本安装的 `bin/`。Homebrew 不管理这些文件。不执行这一步时，下次安装会继续使用原有 Token 和语言服务器。该命令不会删除 Linux 的 journal 历史记录。
+这会删除 `agent.json`（包含访问 Token）、`tls/`（本机 TLS 身份）、`lsp/` 下托管的语言服务器、存在时的日志，以及使用默认前缀的一行脚本安装的 `bin/`。Homebrew 不管理这些文件。不执行这一步时，下次安装会继续使用原有 Token 和语言服务器。该命令不会删除 Linux 的 journal 历史记录。
 
-macOS 上，FoxEditor 可能仍在登录钥匙串里保存 **FoxEditor Remote Agent** 的 Token；移除 Agent 不会删除该条目。需要清理时请在“钥匙串访问”中删除。不再使用时，`brew untap foxterm/tap` 可以移除 Homebrew tap。
+macOS 上，FoxEditor 可能仍在登录钥匙串里保存 Agent 的 Token；移除 Agent 不会删除该条目。需要清理时请在“钥匙串访问”中删除。不再使用时，`brew untap foxterm/tap` 可以移除 Homebrew tap。
 
 ### 完整顺序
 
@@ -1021,15 +849,14 @@ Tag 去掉前导 `v` 后嵌入为二进制版本。一行安装脚本使用最�
 
 测试套件自包含，不依赖网络；使用 `TMPDIR` 下的临时目录。在受限环境中可以把 `TMPDIR` 设置到任意可写位置。测试覆盖：
 
-- 配置生成、安全权限、LAN 默认值/校验、部分配置文件默认值和 Token 轮换。
+- 配置生成、安全权限、回环校验、旧远程字段迁移、部分配置文件默认值和 Token 轮换。
 - 错误码对照表的完整性、稳定排序与英文默认信息。
-- 文件系统越界约束（含符号链接逃逸）、编码、原子写入、权限保持、重命名/删除语义与防抖监听。
 - LSP `Content-Length` 解析、非法头部、通过伪 LSP 测试二进制验证的进程池、解析优先级（配置 → 托管 → 登录 PATH）、归档安全解压与安装器元数据。
 - PTY 输入输出、窗口缩放、关闭行为与退出码。
-- 任务流式输出、环境变量、直连/Shell 模式与进程组取消。
-- TLS 身份生成/固定、Token 双向握手、错误 Token 拒绝、QUIC 流隔离与 mDNS 发布/浏览（含共享 5353 验证）。
-- QUIC 鉴权、fs 监听事件、任务/终端流、经 `/bin/cat` 往返的 LSP 帧、功能开关、未知通道与优雅关闭。
-- Go Mobile 客户端集成：回环与发现的 LAN 连接、证书固定、类型化通道方法、有序事件、意外断连、回调重入与请求超时。
+- 本机 TLS 身份生成、Token 双向握手、错误 Token 拒绝与 QUIC 流隔离。
+- QUIC 鉴权、终端流、经 `/bin/cat` 往返的 LSP 帧、LSP 安装/列表动作、功能开关、已移除/未知通道与优雅关闭。
+- 会话绑定/解绑/重放/回收、终端输入序号、有界事件队列丢弃统计与回调重入。
+- Go Mobile 客户端集成：回环连接、类型化 system/LSP/terminal 方法、有序事件、意外断连、回调重入与请求超时。
 - launchd plist XML（有 `plutil` 时运行 `plutil -lint`）、systemd 单元生成与服务状态辅助函数。
 
 ## 项目结构
@@ -1051,20 +878,14 @@ foxeditor-agent/
 ├── cmd/agent/main_test.go
 ├── internal/config/config.go       # 配置持久化、密钥生成、功能开关
 ├── internal/config/config_test.go
+├── internal/protocol/message.go    # msgp 通道 payload 类型
 ├── internal/protocol/envelope.go   # msgp 线缆 envelope 与辅助类型
-├── internal/protocol/message.go    # msgp 二进制 Message 与认证结构
-├── internal/protocol/message_gen.go# msgp 生成代码
 ├── internal/protocol/errors.go     # 集中错误码、分类与英文默认信息
+├── internal/protocol/message_gen.go
 ├── internal/protocol/envelope_test.go
 ├── internal/protocol/errors_test.go
-├── internal/auth/auth.go           # Token 派生、挑战应答证明与 TLS exporter 绑定
-├── internal/transport/transport.go # QUIC 监听/拨号、帧、认证握手与限流
-├── internal/transport/limiter.go   # 按源 IP 的认证失败限流
-├── internal/mdns/                  # mDNS/DNS-SD 发布、浏览与共享 5353 绑定
 ├── internal/shellenv/shellenv.go   # 登录 Shell/PATH 发现与环境变量工具
 ├── internal/shellenv/shellenv_test.go
-├── internal/fs/fs_manager.go       # 工作区文件操作 + fsnotify 监听
-├── internal/fs/fs_manager_test.go
 ├── internal/lsp/pool.go            # LSP stdio 进程池、Content-Length 编解码、解析器
 ├── internal/lsp/installer.go       # 语言注册表、下载/解压/安装/卸载
 ├── internal/lsp/doctor.go          # 环境体检
@@ -1072,15 +893,17 @@ foxeditor-agent/
 ├── internal/lsp/installer_test.go
 ├── internal/terminal/pty_mgr.go    # PTY 会话与窗口缩放
 ├── internal/terminal/pty_mgr_test.go
-├── internal/task/runner.go         # 流式命令与进程组取消
-├── internal/task/runner_test.go
 ├── internal/service/daemon.go      # launchd/systemd 服务管理
 ├── internal/service/daemon_test.go
 ├── internal/server/server.go       # QUIC 服务、流生命周期、事件路由与连接资源
 ├── internal/server/handlers.go     # 通道处理器
+├── internal/server/sessions.go     # 逻辑会话、恢复/重放与回收
 ├── internal/server/server_test.go
-├── internal/lan/identity.go        # 自签 TLS 身份、证书生成与指纹
-├── internal/lan/identity_test.go
+├── internal/server/sessions_test.go
+├── internal/tlsidentity/identity.go # 本机自签 TLS 身份与指纹
+├── internal/tlsidentity/identity_test.go
+├── internal/transport/transport.go # QUIC/TLS/Token 与流帧
+├── internal/auth/auth.go           # Token 派生、挑战应答证明与 TLS exporter 绑定
 ├── Makefile
 ├── Package.swift                   # Swift Package Manager manifest（已提交的 XCFramework binary target）
 ├── dist/FoxEditorAgent.xcframework  # 已提交的 SwiftPM binary target（用 make client 重新构建）
@@ -1091,7 +914,8 @@ foxeditor-agent/
 └── .gitignore
 ```
 
-`internal/transport` 负责 QUIC/TLS/Token 与流帧，`internal/auth` 负责证明计算，`internal/mdns` 负责 DNS-SD 发布与浏览，`internal/server` 负责连接资源、事件路由和通道处理；`agent/` 与 `mobilebuild/` 提供 Go Mobile 客户端。
+
+`internal/transport` 负责 QUIC/TLS/Token 与流帧，`internal/auth` 负责证明计算，`internal/tlsidentity` 管理本机证书，`internal/server` 负责连接资源、事件路由和通道处理；`agent/` 与 `mobilebuild/` 提供 Go Mobile 客户端。
 
 ## 故障排查
 
@@ -1099,15 +923,13 @@ foxeditor-agent/
 - **作为服务启动后找不到 Go、npm 等工具**：先用 `doctor` 检查登录 Shell PATH。nvm/Homebrew 等通常写在交互式启动文件中，Agent 通过 `-ilc` 加载；查询失败时查看 `Shell error` 字段。
 - **语言服务器用错二进制**：用户 `lsp` 覆盖优先；查看启动结果里的 `source`。修改或删除覆盖，或提供明确的 `args`。
 - **鉴权循环 / 被限流**：连续 5 次失败会锁定对端 IP 60 秒，期间新的 QUIC 连接会被拒绝。限流使用 QUIC 对端 IP，不读取代理头。
-- **无法远程连接**：本机监听只接受回环地址。请使用固定 `lan.port`（便于 NAT/防火墙）或通过 `foxeditor-agent discover` 获取实际随机端口；无法使用 UDP 时请走 VPN/专线或 SSH 端口转发。
-- **局域网发现不到服务**：确认 `lan.enabled` 与 `mdns.enabled` 为 `true`，防火墙/网络允许 UDP 5353 组播和实际 QUIC UDP 端口，并在同一网段执行 `discover`。若系统 mDNS 独占 5353 且无法共享，请使用固定端口加手动端点。
-- **局域网证书校验失败**：证书为自签，不受系统根信任；客户端可使用 mDNS TXT 中的 SHA-256 指纹固定证书。没有指纹时仍必须通过 Token 双向握手。
+- **端口已被占用**：可能已有另一个 Agent 实例监听 58920。停止它，或使用 `--port` 启动并通过 App 更新本机端口。
+- **旧 `agent.json` 仍包含 LAN/FS/task 字段**：这些字段会被忽略，并在下一次显式保存时移除；监听仍只使用回环地址。
 - **macOS 服务启动失败**：不要加 `sudo`，确认已登录图形会话，并查看 `~/.foxeditor/logs/agent.err.log`。
 - **Linux 服务启动失败**：运行 `sudo journalctl -u foxeditor-agent -n 100 --no-pager`，确认单元中的二进制路径仍然存在且调用用户有权限访问。
 - **`sudo foxeditor-agent` 提示 command not found**：`sudo` 会重置 `PATH`。请直接运行 `foxeditor-agent service install`（程序会以绝对路径自动通过 sudo 重新执行），或执行 `sudo "$(command -v foxeditor-agent)" service install`。
 - **arm64 上的 clangd**：官方归档只有 x86_64。macOS 安装 Xcode Command Line Tools 或 `brew install llvm`；Linux 用系统包管理器安装 `clangd`。`lsp install cpp` 会检测并包装可用二进制。
 - **运行中执行了 `token --rotate`**：Agent 会从 `agent.json` 重新加载新 Token，并用旧 Token 认证的会话会被关闭。现有客户端 Session 会收到 `OnClosed`（不会用失效 Token 自动重连）；请用新 Token 创建新的 Session。
-- **文件系统操作返回 `outside_workspace`**：符号链接或 `..` 组件解析后位于工作区外。请选择正确的工作区根目录，或改用工作区内路径。
 
 ## 许可证
 

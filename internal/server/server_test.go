@@ -28,15 +28,11 @@ func freeServerUDPPort(t *testing.T) int {
 func startServerForTest(t *testing.T, configure func(*config.Config)) (*Server, int) {
 	t.Helper()
 	cfg := &config.Config{
-		Host:            "127.0.0.1",
-		Port:            freeServerUDPPort(t),
-		Token:           serverTestToken,
-		EnableFS:        true,
-		EnableLSP:       true,
-		EnableTerminal:  true,
-		EnableTask:      true,
-		EnableInstaller: true,
-		EnableForward:   true,
+		Host:           "127.0.0.1",
+		Port:           freeServerUDPPort(t),
+		Token:          serverTestToken,
+		EnableLSP:      true,
+		EnableTerminal: true,
 	}
 	if configure != nil {
 		configure(cfg)
@@ -101,6 +97,32 @@ func TestServerFeatureToggleAndUnknownChannel(t *testing.T) {
 	}
 }
 
+// TestServerLocalOnlyChannels verifies that the public feature set is reduced to
+// system/LSP/terminal and that removed channels are no longer dispatched.
+func TestServerLocalOnlyChannels(t *testing.T) {
+	_, port := startServerForTest(t, nil)
+	session, err := agent.NewClient(serverTestToken).ConnectLocal(port, nil)
+	if err != nil {
+		t.Fatalf("ConnectLocal: %v", err)
+	}
+	defer session.Close()
+	features := session.Host().Features
+	if features == nil || !features.System || !features.LSP || !features.Terminal {
+		t.Fatalf("unexpected local feature set: %+v", features)
+	}
+
+	conn := rawSessionDial(t, port)
+	for _, channel := range []string{"fs", "task", "forward", "installer"} {
+		response := rawSessionRequest(t, rawSessionOpenStream(t, conn), protocol.Envelope{
+			Channel: channel,
+			Action:  "list",
+		}, &protocol.SystemRequest{})
+		if response.OK || response.ErrorCode != protocol.CodeUnsupportedChannel {
+			t.Fatalf("channel %q = ok:%v code:%q, want unsupported_channel", channel, response.OK, response.ErrorCode)
+		}
+	}
+}
+
 func TestServerStopIsIdempotent(t *testing.T) {
 	service, _ := startServerForTest(t, nil)
 	service.Stop()
@@ -109,15 +131,11 @@ func TestServerStopIsIdempotent(t *testing.T) {
 
 func TestServerReloadsRotatedToken(t *testing.T) {
 	cfg := &config.Config{
-		Host:            "127.0.0.1",
-		Port:            freeServerUDPPort(t),
-		Token:           serverTestToken,
-		EnableFS:        true,
-		EnableLSP:       true,
-		EnableTerminal:  true,
-		EnableTask:      true,
-		EnableInstaller: true,
-		EnableForward:   true,
+		Host:           "127.0.0.1",
+		Port:           freeServerUDPPort(t),
+		Token:          serverTestToken,
+		EnableLSP:      true,
+		EnableTerminal: true,
 	}
 	store, err := config.NewStore(t.TempDir())
 	if err != nil {

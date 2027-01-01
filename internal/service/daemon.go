@@ -410,7 +410,7 @@ func (m *Manager) statusSystemd() Status {
 func buildSystemdUnit(executable, home, username, group string) string {
 	var b strings.Builder
 	b.WriteString("[Unit]\n")
-	b.WriteString("Description=FoxEditor Remote Agent\n")
+	b.WriteString("Description=FoxEditor Local Agent\n")
 	b.WriteString("Documentation=https://github.com/foxterm/foxeditor-agent\n")
 	b.WriteString("After=network-online.target\n")
 	b.WriteString("Wants=network-online.target\n\n")

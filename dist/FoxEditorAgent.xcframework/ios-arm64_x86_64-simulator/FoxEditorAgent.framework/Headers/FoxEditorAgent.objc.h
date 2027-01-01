@@ -16,14 +16,7 @@
 @class FoxEditorAgentDoctorToolInfo;
 @class FoxEditorAgentEnvironment;
 @class FoxEditorAgentEvent;
-@class FoxEditorAgentFSChange;
-@class FoxEditorAgentFSEntry;
-@class FoxEditorAgentFSListResult;
-@class FoxEditorAgentFSReadResult;
-@class FoxEditorAgentFSWatchResult;
-@class FoxEditorAgentFSWriteResult;
 @class FoxEditorAgentFeatureSet;
-@class FoxEditorAgentForward;
 @class FoxEditorAgentHostInfo;
 @class FoxEditorAgentInstallResult;
 @class FoxEditorAgentInstallerLanguage;
@@ -33,13 +26,8 @@
 @class FoxEditorAgentLSPStartResult;
 @class FoxEditorAgentPingResult;
 @class FoxEditorAgentProtocolError;
-@class FoxEditorAgentServer;
-@class FoxEditorAgentServerList;
 @class FoxEditorAgentSession;
 @class FoxEditorAgentStringList;
-@class FoxEditorAgentTaskInfo;
-@class FoxEditorAgentTaskList;
-@class FoxEditorAgentTaskOptions;
 @class FoxEditorAgentTerminalInfo;
 @class FoxEditorAgentTerminalList;
 @class FoxEditorAgentTerminalOptions;
@@ -59,12 +47,12 @@
 @end
 
 /**
- * Client is the entry point for FoxEditor Agent discovery and connections.
+ * Client is the entry point for FoxEditor Agent connections.
 
 A Client holds the access token and connection preferences. It performs no
 network I/O when created, is safe for concurrent use, and may open multiple
-independent Sessions. Creating a new Client is inexpensive; recreate it if
-the access token changes.
+independent Sessions. The agent is a loopback-only companion; sessions are
+always opened to 127.0.0.1.
  */
 @interface FoxEditorAgentClient : NSObject <goSeqRefInterface> {
 }
@@ -76,25 +64,9 @@ the access token changes.
 
 An empty token is accepted so that a Swift initializer can always be
 generated, but connection methods return an unauthorized error when no token
-is available. Discovery does not require the token because mDNS is public.
+is available.
  */
 - (nullable instancetype)init:(NSString* _Nullable)token;
-/**
- * Connect opens an authenticated QUIC connection to a discovered or manually
-configured server. When server.Fingerprint is set the TLS certificate is
-pinned to that SHA-256 fingerprint; otherwise the token challenge-response is
-the trust anchor and the self-signed certificate is accepted only for that
-connection. The handler may be nil.
- */
-- (FoxEditorAgentSession* _Nullable)connect:(FoxEditorAgentServer* _Nullable)server handler:(id<FoxEditorAgentEventHandler> _Nullable)handler error:(NSError* _Nullable* _Nullable)error;
-/**
- * ConnectEndpoint opens an authenticated connection to an explicit endpoint.
-
-When fingerprint is non-empty, it is the lowercase or colon-separated
-SHA-256 certificate fingerprint to pin. An empty fingerprint uses the token
-handshake as the trust anchor. The host must be a DNS name or IP address.
- */
-- (FoxEditorAgentSession* _Nullable)connectEndpoint:(NSString* _Nullable)host port:(long)port fingerprint:(NSString* _Nullable)fingerprint handler:(id<FoxEditorAgentEventHandler> _Nullable)handler error:(NSError* _Nullable* _Nullable)error;
 /**
  * ConnectLocal opens an authenticated QUIC connection to 127.0.0.1.
 
@@ -103,15 +75,8 @@ token-authenticated; there is no plaintext local exception.
  */
 - (FoxEditorAgentSession* _Nullable)connectLocal:(long)port handler:(id<FoxEditorAgentEventHandler> _Nullable)handler error:(NSError* _Nullable* _Nullable)error;
 /**
- * DiscoverServers browses the LAN with mDNS/DNS-SD and returns the advertised
-agents. discoveryPort is the mDNS port (zero uses 5353). A non-positive
-timeout uses 3000 milliseconds. The access token is not required for
-discovery and is never sent in mDNS packets.
- */
-- (FoxEditorAgentServerList* _Nullable)discoverServers:(long)discoveryPort timeoutMilliseconds:(long)timeoutMilliseconds error:(NSError* _Nullable* _Nullable)error;
-/**
- * SetConnectTimeoutMilliseconds configures the timeout used by Connect for the
-QUIC handshake, token proof and initial system/ready event.
+ * SetConnectTimeoutMilliseconds configures the timeout used by ConnectLocal for
+the QUIC handshake, token proof and initial system/ready event.
 
 A non-positive value restores the default of 10000 milliseconds. The setting
 applies to subsequent connections only.
@@ -213,7 +178,7 @@ of range.
  * Environment is a gomobile-friendly set of environment variable overrides.
 
 Go Mobile cannot expose Go maps directly. Use Set and Remove to configure
-process environment overrides for terminal and task requests. The zero value
+process environment overrides for terminal requests. The zero value
 is an empty environment and is safe to use. In Swift, create an empty
 environment with the generated default initializer (for example
 FoxEditorAgentEnvironment()).
@@ -261,7 +226,7 @@ OK, ErrorCode and the other typed fields are not meaningful for those events.
 - (nonnull instancetype)initWithRef:(_Nonnull id)ref;
 - (nonnull instancetype)init;
 /**
- * Channel is one of system, fs, lsp, installer, terminal, task or forward.
+ * Channel is one of system, lsp or terminal.
  */
 @property (nonatomic) NSString* _Nonnull channel;
 /**
@@ -269,11 +234,11 @@ OK, ErrorCode and the other typed fields are not meaningful for those events.
  */
 @property (nonatomic) NSString* _Nonnull action;
 /**
- * SessionID correlates LSP, terminal, task, watch and install events.
+ * SessionID correlates LSP, terminal and LSP install events.
  */
 @property (nonatomic) NSString* _Nonnull sessionID;
 /**
- * Language is the language identifier for LSP and installer events.
+ * Language is the language identifier for LSP events.
  */
 @property (nonatomic) NSString* _Nonnull language;
 /**
@@ -307,7 +272,7 @@ failure string.
  */
 @property (nonatomic) NSString* _Nonnull errorMessage;
 /**
- * Data contains decoded output bytes for terminal and task output events.
+ * Data contains decoded output bytes for terminal output events.
 The wire payload is Base64; the client decodes it before delivery.
  */
 @property (nonatomic) NSData* _Nullable data;
@@ -316,11 +281,7 @@ The wire payload is Base64; the client decodes it before delivery.
  */
 @property (nonatomic) NSString* _Nonnull text;
 /**
- * Stream is stdout or stderr for task output events.
- */
-@property (nonatomic) NSString* _Nonnull stream;
-/**
- * ExitCode is the process exit code for lsp, terminal and task exit events.
+ * ExitCode is the process exit code for lsp and terminal exit events.
  */
 @property (nonatomic) long exitCode;
 /**
@@ -328,224 +289,30 @@ The wire payload is Base64; the client decodes it before delivery.
  */
 @property (nonatomic) NSString* _Nonnull signal;
 /**
- * WatchID is the watch identifier for fs changed/error events.
- */
-@property (nonatomic) NSString* _Nonnull watchID;
-/**
- * Path is the watched root for fs changed events.
- */
-@property (nonatomic) NSString* _Nonnull path;
-/**
- * Time is the RFC 3339 batch time for fs changed events.
- */
-@property (nonatomic) NSString* _Nonnull time;
-/**
- * Percent is the installation progress percentage for installer progress events.
+ * Percent is the installation progress percentage for LSP install progress events.
  */
 @property (nonatomic) long percent;
 /**
- * Status is the human-readable installer progress status.
+ * Status is the human-readable LSP install progress status.
  */
 @property (nonatomic) NSString* _Nonnull status;
 /**
- * Done reports whether an installer progress event is the final event.
+ * Done reports whether an LSP install progress event is the final event.
  */
 @property (nonatomic) BOOL done;
 /**
- * ChangeAt returns a copy of the change at index, or nil when out of range.
+ * DroppedEvents is set by the SDK's bounded event queue on the first event
+delivered for a session/channel after one or more preceding events for
+that same session/channel were dropped. It is the number of lost events
+(zero when no loss occurred). The SDK attaches the count to the next
+delivered event rather than emitting a separate synthetic event.
  */
-- (FoxEditorAgentFSChange* _Nullable)changeAt:(long)index;
+@property (nonatomic) long droppedEvents;
 /**
- * ChangeCount returns the number of filesystem changes in an fs/changed event.
+ * DroppedBytes is the approximate payload size of the events counted by
+DroppedEvents. It is SDK-local metadata and is not carried on the wire.
  */
-- (long)changeCount;
-@end
-
-/**
- * FSChange describes one coalesced filesystem change inside an fs/changed event.
- */
-@interface FoxEditorAgentFSChange : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * Path is the absolute path of the changed entry.
- */
-@property (nonatomic) NSString* _Nonnull path;
-/**
- * RelativePath is the path relative to the watched directory.
- */
-@property (nonatomic) NSString* _Nonnull relativePath;
-/**
- * Op contains one or more of create, write, remove, rename and chmod joined
-by "|".
- */
-@property (nonatomic) NSString* _Nonnull op;
-@end
-
-/**
- * FSEntry describes one direct child returned by ListFiles.
- */
-@interface FoxEditorAgentFSEntry : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * Name is the file or directory base name.
- */
-@property (nonatomic) NSString* _Nonnull name;
-/**
- * Path is the absolute path inside the workspace.
- */
-@property (nonatomic) NSString* _Nonnull path;
-/**
- * RelativePath is the path relative to the requested directory.
- */
-@property (nonatomic) NSString* _Nonnull relativePath;
-/**
- * IsDir is true for directories.
- */
-@property (nonatomic) BOOL isDir;
-/**
- * IsSymlink is true when the entry itself is a symbolic link.
- */
-@property (nonatomic) BOOL isSymlink;
-/**
- * Size is the file size in bytes.
- */
-@property (nonatomic) long size;
-/**
- * ModTime is the modification time in RFC 3339 format.
- */
-@property (nonatomic) NSString* _Nonnull modTime;
-/**
- * Mode is the Unix mode string such as "-rw-r--r--".
- */
-@property (nonatomic) NSString* _Nonnull mode;
-@end
-
-/**
- * FSListResult is returned by ListFiles.
- */
-@interface FoxEditorAgentFSListResult : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * WorkspaceRoot is the resolved workspace root used by the agent.
- */
-@property (nonatomic) NSString* _Nonnull workspaceRoot;
-/**
- * Path is the resolved absolute directory path that was listed.
- */
-@property (nonatomic) NSString* _Nonnull path;
-/**
- * At returns a copy of the entry at index, or nil when out of range.
- */
-- (FoxEditorAgentFSEntry* _Nullable)at:(long)index;
-/**
- * Count returns the number of directory entries.
- */
-- (long)count;
-@end
-
-/**
- * FSReadResult is returned by ReadFile.
- */
-@interface FoxEditorAgentFSReadResult : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * WorkspaceRoot is the resolved workspace root used by the agent.
- */
-@property (nonatomic) NSString* _Nonnull workspaceRoot;
-/**
- * Path is the resolved absolute file path.
- */
-@property (nonatomic) NSString* _Nonnull path;
-/**
- * Encoding is the encoding negotiated with the agent (utf8 or base64).
- */
-@property (nonatomic) NSString* _Nonnull encoding;
-/**
- * Content contains the decoded file bytes.
- */
-@property (nonatomic) NSData* _Nullable content;
-/**
- * Size is the file size in bytes.
- */
-@property (nonatomic) long size;
-/**
- * ModTime is the modification time in RFC 3339 format.
- */
-@property (nonatomic) NSString* _Nonnull modTime;
-/**
- * Mode is the Unix mode string.
- */
-@property (nonatomic) NSString* _Nonnull mode;
-@end
-
-/**
- * FSWatchResult is returned by Watch.
- */
-@interface FoxEditorAgentFSWatchResult : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * WatchID identifies the watcher in subsequent fs/changed and fs/error events.
- */
-@property (nonatomic) NSString* _Nonnull watchID;
-/**
- * WorkspaceRoot is the resolved workspace root used by the agent.
- */
-@property (nonatomic) NSString* _Nonnull workspaceRoot;
-/**
- * Path is the absolute watched directory.
- */
-@property (nonatomic) NSString* _Nonnull path;
-@end
-
-/**
- * FSWriteResult is returned by WriteFile and WriteTextFile.
- */
-@interface FoxEditorAgentFSWriteResult : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * WorkspaceRoot is the resolved workspace root used by the agent.
- */
-@property (nonatomic) NSString* _Nonnull workspaceRoot;
-/**
- * Path is the resolved absolute file path that was written.
- */
-@property (nonatomic) NSString* _Nonnull path;
-/**
- * Encoding is the encoding used to transmit the content.
- */
-@property (nonatomic) NSString* _Nonnull encoding;
-/**
- * Size is the resulting file size in bytes.
- */
-@property (nonatomic) long size;
-/**
- * ModTime is the resulting modification time in RFC 3339 format.
- */
-@property (nonatomic) NSString* _Nonnull modTime;
+@property (nonatomic) int64_t droppedBytes;
 @end
 
 /**
@@ -562,54 +329,13 @@ by "|".
  */
 @property (nonatomic) BOOL system;
 /**
- * FS indicates the filesystem channel.
- */
-@property (nonatomic) BOOL fs;
-/**
  * LSP indicates the language server channel.
  */
 @property (nonatomic) BOOL lsp;
 /**
- * Installer indicates the language server installer channel.
- */
-@property (nonatomic) BOOL installer;
-/**
  * Terminal indicates the interactive terminal channel.
  */
 @property (nonatomic) BOOL terminal;
-/**
- * Task indicates the streaming command channel.
- */
-@property (nonatomic) BOOL task;
-/**
- * Forward indicates the TCP port-forwarding channel.
- */
-@property (nonatomic) BOOL forward;
-@end
-
-/**
- * Forward is a local TCP listener whose connections are tunnelled through the
-QUIC session to a target reachable by the agent.
- */
-@interface FoxEditorAgentForward : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * Close stops accepting local connections, closes active local connections and
-asks the agent to remove the tunnel. It is idempotent.
- */
-- (BOOL)close:(NSError* _Nullable* _Nullable)error;
-/**
- * LocalAddress returns the listener address, for example 127.0.0.1:51234.
- */
-- (NSString* _Nonnull)localAddress;
-/**
- * LocalPort returns the actual local TCP port.
- */
-- (long)localPort;
 @end
 
 /**
@@ -917,72 +643,14 @@ NSError.
 @end
 
 /**
- * Server describes a discovered or manually configured agent endpoint.
-
-Address, Port and Fingerprint are sufficient for Client.Connect. Hostname and
-Version are informational and are filled for discovered servers. An empty
-Fingerprint relies on token authentication alone; a pinned fingerprint is
-recommended for LAN endpoints.
- */
-@interface FoxEditorAgentServer : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * Address is the host name or IP address of the agent.
- */
-@property (nonatomic) NSString* _Nonnull address;
-/**
- * Port is the QUIC port. For LAN agents it is the TLS port published by
-mDNS (random unless lan.port is fixed); for a local agent it is the
-loopback port (58920 by default).
- */
-@property (nonatomic) long port;
-/**
- * Hostname is the agent host name, available from discovery.
- */
-@property (nonatomic) NSString* _Nonnull hostname;
-/**
- * Version is the agent version, available from discovery.
- */
-@property (nonatomic) NSString* _Nonnull version;
-/**
- * Fingerprint is the lowercase SHA-256 TLS certificate fingerprint. It may
-be passed with or without colon separators; the client normalizes it.
- */
-@property (nonatomic) NSString* _Nonnull fingerprint;
-@end
-
-/**
- * ServerList is a gomobile-friendly list of discovered servers.
- */
-@interface FoxEditorAgentServerList : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * At returns a copy of the server at index, or nil when index is out of range.
- */
-- (FoxEditorAgentServer* _Nullable)at:(long)index;
-/**
- * Count returns the number of discovered servers.
- */
-- (long)count;
-@end
-
-/**
  * Session is an authenticated QUIC connection to one agent.
 
-A Session is created by Client.Connect and remains the same logical handle
-across automatic transport reconnects; terminal, LSP, task, watch and
-installer sessions are reattached and buffered events are replayed. Call
-Close when the session is no longer needed. Server-initiated events are
-delivered to the EventHandler supplied to Connect; the initial system/ready
-event is consumed by Connect and exposed through Host.
+A Session is created by Client.ConnectLocal and remains the same logical
+handle across automatic transport reconnects; terminal, LSP and LSP install
+sessions are reattached and buffered events are replayed. Call Close when the
+session is no longer needed. Server-initiated events are delivered to the
+EventHandler supplied to ConnectLocal; the initial system/ready event is
+consumed by ConnectLocal and exposed through Host.
 
 Methods are safe for concurrent calls. Callbacks run on a separate goroutine
 and are serialized in arrival order.
@@ -993,12 +661,6 @@ and are serialized in arrival order.
 
 - (nonnull instancetype)initWithRef:(_Nonnull id)ref;
 - (nonnull instancetype)init;
-/**
- * CancelTask asks the agent to terminate a task's entire process group.
-The call returns after the cancellation request is accepted; the task/exit
-event reports the final result.
- */
-- (BOOL)cancelTask:(NSString* _Nullable)sessionID error:(NSError* _Nullable* _Nullable)error;
 /**
  * Close closes the connection and releases the event handler.
 
@@ -1022,11 +684,6 @@ A nil options value creates a terminal with agent defaults.
  */
 - (FoxEditorAgentTerminalInfo* _Nullable)createTerminal:(FoxEditorAgentTerminalOptions* _Nullable)options error:(NSError* _Nullable* _Nullable)error;
 /**
- * Delete deletes a file, symlink or directory inside a workspace. The
-workspace root itself cannot be deleted; directories require recursive=true.
- */
-- (BOOL)delete:(NSString* _Nullable)workspaceRoot path:(NSString* _Nullable)path recursive:(BOOL)recursive error:(NSError* _Nullable* _Nullable)error;
-/**
  * Doctor requests the agent environment diagnostics report.
  */
 - (FoxEditorAgentDoctorReport* _Nullable)doctor:(NSError* _Nullable* _Nullable)error;
@@ -1034,15 +691,6 @@ workspace root itself cannot be deleted; directories require recursive=true.
  * Features requests the current feature switch map from the agent.
  */
 - (FoxEditorAgentFeatureSet* _Nullable)features:(NSError* _Nullable* _Nullable)error;
-/**
- * ForwardTCP opens a tunnel on the agent and starts a local TCP listener.
-
-remoteHost and remotePort name the target as seen from the agent. An empty
-remoteHost means 127.0.0.1. localHost defaults to 127.0.0.1; localPort zero
-asks the operating system for a free port. The agent's forward allowlist is
-enforced before the tunnel is created.
- */
-- (FoxEditorAgentForward* _Nullable)forwardTCP:(NSString* _Nullable)remoteHost remotePort:(long)remotePort localHost:(NSString* _Nullable)localHost localPort:(long)localPort error:(NSError* _Nullable* _Nullable)error;
 /**
  * Host returns the host information received in the initial system/ready
 event. It returns nil before the connection is ready or after a failed
@@ -1060,9 +708,9 @@ The returned value is also cached for subsequent Host calls.
 
 The request can take several minutes because the agent downloads and
 installs packages. Progress events are delivered to the EventHandler with
-Channel installer and Action progress. Pass a non-empty sessionID if you
-want to correlate those progress events with this installation; the agent
-does not include the session id in the final result.
+channel lsp and Action progress. Pass a non-empty sessionID if you want to
+correlate those progress events with this installation; the agent does not
+include the session id in the final result.
  */
 - (FoxEditorAgentInstallResult* _Nullable)installLanguage:(NSString* _Nullable)language sessionID:(NSString* _Nullable)sessionID error:(NSError* _Nullable* _Nullable)error;
 /**
@@ -1072,17 +720,8 @@ recovered. It stays false during an automatic reconnect.
  */
 - (BOOL)isClosed;
 /**
- * ListFiles lists the direct children of a directory inside a workspace.
-
-An empty path is treated as the workspace root ".". The includeIgnored flag
-reveals directories that the agent normally hides, such as .git and
-node_modules. Subdirectories are not expanded automatically; call ListFiles
-again with the child path.
- */
-- (FoxEditorAgentFSListResult* _Nullable)listFiles:(NSString* _Nullable)workspaceRoot path:(NSString* _Nullable)path includeIgnored:(BOOL)includeIgnored error:(NSError* _Nullable* _Nullable)error;
-/**
- * ListInstallerLanguages returns the installer registry and current status of
-every supported language.
+ * ListInstallerLanguages returns the language-server registry and current
+status of every supported language.
  */
 - (FoxEditorAgentInstallerList* _Nullable)listInstallerLanguages:(NSError* _Nullable* _Nullable)error;
 /**
@@ -1090,48 +729,18 @@ every supported language.
  */
 - (FoxEditorAgentLSPListResult* _Nullable)listLSP:(NSError* _Nullable* _Nullable)error;
 /**
- * ListTasks returns the tasks owned by this connection.
- */
-- (FoxEditorAgentTaskList* _Nullable)listTasks:(NSError* _Nullable* _Nullable)error;
-/**
  * ListTerminals returns the terminal sessions owned by this connection.
  */
 - (FoxEditorAgentTerminalList* _Nullable)listTerminals:(NSError* _Nullable* _Nullable)error;
-/**
- * Mkdir creates a directory and any missing parents inside a workspace.
- */
-- (BOOL)mkdir:(NSString* _Nullable)workspaceRoot path:(NSString* _Nullable)path error:(NSError* _Nullable* _Nullable)error;
 /**
  * Ping sends a system/ping request and returns the agent's current UTC time.
  */
 - (FoxEditorAgentPingResult* _Nullable)ping:(NSError* _Nullable* _Nullable)error;
 /**
- * ReadFile reads a file inside a workspace.
-
-An empty encoding defaults to utf8. Use "base64" for binary content or when
-the file is not valid UTF-8; the returned Content is always raw bytes.
- */
-- (FoxEditorAgentFSReadResult* _Nullable)readFile:(NSString* _Nullable)workspaceRoot path:(NSString* _Nullable)path encoding:(NSString* _Nullable)encoding error:(NSError* _Nullable* _Nullable)error;
-/**
- * Rename renames or moves a path inside a workspace. Directories are never
-overwritten even when overwrite is true.
- */
-- (BOOL)rename:(NSString* _Nullable)workspaceRoot from:(NSString* _Nullable)from to:(NSString* _Nullable)to overwrite:(BOOL)overwrite error:(NSError* _Nullable* _Nullable)error;
-/**
  * ResizeTerminal changes the PTY dimensions. The agent accepts 1 to 1000 for
 each dimension.
  */
 - (BOOL)resizeTerminal:(NSString* _Nullable)sessionID cols:(long)cols rows:(long)rows error:(NSError* _Nullable* _Nullable)error;
-/**
- * RunTask starts a streaming command or executable.
-
-RunTask acknowledges the spawn immediately; stdout and stderr arrive as
-task/output events, and the final exit code arrives as a task/exit event.
-Events can be produced before this method returns. Pass a known SessionID in
-options if you need to correlate early output; otherwise buffer output events
-by SessionID until TaskInfo provides the generated id.
- */
-- (FoxEditorAgentTaskInfo* _Nullable)runTask:(FoxEditorAgentTaskOptions* _Nullable)options error:(NSError* _Nullable* _Nullable)error;
 /**
  * SendLSPMessage writes one complete LSP JSON message to a session's stdin.
 
@@ -1151,10 +760,6 @@ carried as a typed msgp binary field.
 SendTerminalInput for arbitrary bytes.
  */
 - (BOOL)sendTerminalText:(NSString* _Nullable)sessionID text:(NSString* _Nullable)text error:(NSError* _Nullable* _Nullable)error;
-/**
- * Server returns a copy of the endpoint used by this session.
- */
-- (FoxEditorAgentServer* _Nullable)server;
 /**
  * SetRequestTimeoutMilliseconds configures the maximum time a request waits for
 its response. A value of zero (the default) means no timeout.
@@ -1177,31 +782,6 @@ as lsp/message events.
  * UninstallLanguage removes only files managed by the agent for a language.
  */
 - (FoxEditorAgentUninstallResult* _Nullable)uninstallLanguage:(NSString* _Nullable)language error:(NSError* _Nullable* _Nullable)error;
-/**
- * Unwatch stops a filesystem watch.
- */
-- (BOOL)unwatch:(NSString* _Nullable)watchID error:(NSError* _Nullable* _Nullable)error;
-/**
- * Watch starts a recursive filesystem watch inside a workspace.
-
-An empty path is treated as the workspace root ".". When watchID is empty the
-agent generates one and returns it in the result. Changes and watch errors are
-delivered to the EventHandler with Channel fs and Action changed or error.
- */
-- (FoxEditorAgentFSWatchResult* _Nullable)watch:(NSString* _Nullable)workspaceRoot path:(NSString* _Nullable)path watchID:(NSString* _Nullable)watchID error:(NSError* _Nullable* _Nullable)error;
-/**
- * WriteFile writes binary content to a file inside a workspace.
-
-Content is transported as raw bytes so arbitrary data survives unchanged.
-Missing parent directories are created by the agent. Existing file
-permission bits are preserved; new files use 0644.
- */
-- (FoxEditorAgentFSWriteResult* _Nullable)writeFile:(NSString* _Nullable)workspaceRoot path:(NSString* _Nullable)path content:(NSData* _Nullable)content error:(NSError* _Nullable* _Nullable)error;
-/**
- * WriteTextFile writes text using the agent's utf8 encoding. The content must
-be valid UTF-8; use WriteFile for arbitrary bytes.
- */
-- (FoxEditorAgentFSWriteResult* _Nullable)writeTextFile:(NSString* _Nullable)workspaceRoot path:(NSString* _Nullable)path content:(NSString* _Nullable)content error:(NSError* _Nullable* _Nullable)error;
 @end
 
 /**
@@ -1235,106 +815,6 @@ generated default initializer (for example FoxEditorAgentStringList()).
  * Count returns the number of values.
  */
 - (long)count;
-@end
-
-/**
- * TaskInfo describes a streaming task.
- */
-@interface FoxEditorAgentTaskInfo : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * SessionID identifies the task session.
- */
-@property (nonatomic) NSString* _Nonnull sessionID;
-/**
- * Command is the command or executable that was started.
- */
-@property (nonatomic) NSString* _Nonnull command;
-/**
- * Mode is "shell" or "direct".
- */
-@property (nonatomic) NSString* _Nonnull mode;
-/**
- * Cwd is the resolved working directory.
- */
-@property (nonatomic) NSString* _Nonnull cwd;
-/**
- * PID is the process id of the task process.
- */
-@property (nonatomic) long pid;
-/**
- * StartedAt is the start time in RFC 3339 format, available from list results.
- */
-@property (nonatomic) NSString* _Nonnull startedAt;
-@end
-
-/**
- * TaskList is returned by ListTasks.
- */
-@interface FoxEditorAgentTaskList : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * At returns a copy of the task at index, or nil when out of range.
- */
-- (FoxEditorAgentTaskInfo* _Nullable)at:(long)index;
-/**
- * Count returns the number of running tasks.
- */
-- (long)count;
-@end
-
-/**
- * TaskOptions configures RunTask.
-
-When Args is nil, Command is executed through the login shell (or the
-explicit Shell) with "-lc". When Args is non-nil, Command is executed
-directly with exactly those arguments; an empty non-nil list is valid and
-selects direct execution without arguments. Environment overrides are applied
-in both modes.
- */
-@interface FoxEditorAgentTaskOptions : NSObject <goSeqRefInterface> {
-}
-@property(strong, readonly) _Nonnull id _ref;
-
-- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
-- (nonnull instancetype)init;
-/**
- * WorkspaceRoot is the workspace used for the default working directory.
- */
-@property (nonatomic) NSString* _Nonnull workspaceRoot;
-/**
- * SessionID optionally preselects the task id. The agent generates one when
-empty and returns it in TaskInfo.
- */
-@property (nonatomic) NSString* _Nonnull sessionID;
-/**
- * Command is the shell command or executable path. It must not be empty.
- */
-@property (nonatomic) NSString* _Nonnull command;
-/**
- * Args optionally selects direct execution and supplies the arguments.
- */
-@property (nonatomic) FoxEditorAgentStringList* _Nullable args;
-/**
- * Cwd is the working directory. Relative paths resolve against WorkspaceRoot.
- */
-@property (nonatomic) NSString* _Nonnull cwd;
-/**
- * Env contains optional environment overrides.
- */
-@property (nonatomic) FoxEditorAgentEnvironment* _Nullable env;
-/**
- * Shell is the shell used in shell mode. Empty uses the login shell.
- */
-@property (nonatomic) NSString* _Nonnull shell;
 @end
 
 /**
@@ -1473,7 +953,7 @@ default login-shell arguments; an empty non-nil list means no arguments.
 
 An empty token is accepted so that a Swift initializer can always be
 generated, but connection methods return an unauthorized error when no token
-is available. Discovery does not require the token because mDNS is public.
+is available.
  */
 FOUNDATION_EXPORT FoxEditorAgentClient* _Nullable FoxEditorAgentNewClient(NSString* _Nullable token);
 
@@ -1484,12 +964,17 @@ FOUNDATION_EXPORT FoxEditorAgentClient* _Nullable FoxEditorAgentNewClient(NSStri
 
 Callbacks are invoked sequentially on a background goroutine. Swift and
 Objective-C callers should dispatch UI work to the main thread. A callback
-may call Session methods, including Close, but should return quickly; a slow
-callback delays subsequent events while requests are still processed.
+may call Session methods, including Close, and those requests are serviced
+even while the callback is waiting. The SDK event queue is bounded; a slow
+callback can cause high-volume terminal output or LSP stderr to be
+dropped, with DroppedEvents/DroppedBytes reported on the next event for that
+session/channel. Return quickly to avoid such loss.
 
-OnEvent receives every server-initiated event after the initial system/ready
-event, which is consumed by Connect and exposed through Session.Host. OnClosed
-is called once after an unexpected connection loss, after queued events have
+OnEvent receives server-initiated events after the initial system/ready
+event, which is consumed by ConnectLocal and exposed through Session.Host. Under
+queue pressure events may be dropped as described on eventQueue; the next
+event for the affected session/channel carries the loss counts. OnClosed is
+called once after an unexpected connection loss, after queued events have
 been delivered. It is not called when the application calls Session.Close
 explicitly. The session releases its reference to the handler after OnClosed
 or after an explicit Close, so an app that owns both the session and the

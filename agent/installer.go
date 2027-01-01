@@ -85,16 +85,16 @@ type UninstallResult struct {
 //
 // The request can take several minutes because the agent downloads and
 // installs packages. Progress events are delivered to the EventHandler with
-// Channel installer and Action progress. Pass a non-empty sessionID if you
-// want to correlate those progress events with this installation; the agent
-// does not include the session id in the final result.
+// channel lsp and Action progress. Pass a non-empty sessionID if you want to
+// correlate those progress events with this installation; the agent does not
+// include the session id in the final result.
 func (s *Session) InstallLanguage(language, sessionID string) (*InstallResult, error) {
 	if strings.TrimSpace(language) == "" {
 		return nil, fmt.Errorf("language must not be empty")
 	}
 	var wire protocol.InstallerInstallResult
 	if err := s.doRequestTyped(&requestOptions{
-		Channel:   protocol.ChannelInstaller,
+		Channel:   protocol.ChannelLSP,
 		Action:    "install",
 		SessionID: sessionID,
 		Language:  language,
@@ -117,7 +117,7 @@ func (s *Session) UninstallLanguage(language string) (*UninstallResult, error) {
 	}
 	var wire protocol.InstallerUninstallResult
 	if err := s.doRequestTyped(&requestOptions{
-		Channel:  protocol.ChannelInstaller,
+		Channel:  protocol.ChannelLSP,
 		Action:   "uninstall",
 		Language: language,
 		payload:  &protocol.InstallerRequest{Language: language},
@@ -131,13 +131,13 @@ func (s *Session) UninstallLanguage(language string) (*UninstallResult, error) {
 	}, nil
 }
 
-// ListInstallerLanguages returns the installer registry and current status of
-// every supported language.
+// ListInstallerLanguages returns the language-server registry and current
+// status of every supported language.
 func (s *Session) ListInstallerLanguages() (*InstallerList, error) {
 	var wire protocol.InstallerListResult
 	if err := s.doRequestTyped(&requestOptions{
-		Channel: protocol.ChannelInstaller,
-		Action:  "list",
+		Channel: protocol.ChannelLSP,
+		Action:  "languages",
 		payload: &protocol.InstallerRequest{},
 	}, &wire); err != nil {
 		return nil, err

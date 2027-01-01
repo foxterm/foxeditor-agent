@@ -1,4 +1,4 @@
-// foxeditor-agent is the remote development daemon for FoxEditor. This file
+// foxeditor-agent is the local loopback companion for FoxEditor. This file
 // implements the CLI entry point: start, token, lsp, doctor, service, and
 // version/help.
 package main
@@ -23,7 +23,6 @@ import (
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
 	"github.com/foxterm/foxeditor-agent/internal/lsp"
-	"github.com/foxterm/foxeditor-agent/internal/mdns"
 	"github.com/foxterm/foxeditor-agent/internal/server"
 	"github.com/foxterm/foxeditor-agent/internal/service"
 )
@@ -50,8 +49,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStart(args[1:], stderr)
 	case "token":
 		return runToken(args[1:], stdout, stderr)
-	case "discover":
-		return runDiscover(args[1:], stdout, stderr)
 	case "lsp":
 		return runLSP(args[1:], stdout, stderr)
 	case "doctor":
@@ -73,7 +70,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // printUsage prints command-line help.
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `foxeditor-agent - FoxEditor remote development daemon
+	fmt.Fprint(w, `foxeditor-agent - FoxEditor local loopback companion
 
 Usage:
   foxeditor-agent <command> [options]
@@ -81,17 +78,12 @@ Usage:
 Commands:
   start [--host HOST] [--port PORT]
         Start the agent in the foreground. --host must be a loopback address;
-        the local QUIC listener uses the fixed loopback port. The LAN QUIC
-        port defaults to random and is advertised over mDNS; see "lan" and
-        "mdns" in agent.json.
+        the local QUIC listener uses the port from agent.json (58920 by default).
         Explicit --host/--port values are persisted to agent.json so that
         "token" prints matching details.
   token [--rotate]
         Print Host, Port, Token and the foxeditor:// import URI.
         --rotate generates and persists a new token; a running agent reloads it.
-  discover [--timeout DURATION] [--json] [--port PORT]
-        Discover foxeditor-agent instances on the LAN with mDNS/DNS-SD and
-        print their QUIC endpoints and TLS certificate fingerprints.
   lsp list
         Show installed/available language servers.
   lsp install <language>
@@ -287,71 +279,6 @@ func runToken(args []string, stdout, stderr io.Writer) int {
 func connectionURI(cfg *config.Config) string {
 	return fmt.Sprintf("foxeditor://connect?host=%s&port=%d&token=%s",
 		url.QueryEscape(cfg.Host), cfg.Port, url.QueryEscape(cfg.Token))
-}
-
-// runDiscover discovers foxeditor-agent instances on the LAN using
-// mDNS/DNS-SD and prints their QUIC endpoints.
-func runDiscover(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("discover", stderr)
-	timeout := fs.Duration("timeout", 3*time.Second, "how long to browse for mDNS replies")
-	jsonOutput := fs.Bool("json", false, "print results as JSON")
-	port := fs.Int("port", 0, "mDNS port (default 5353)")
-	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: foxeditor-agent discover [--timeout DURATION] [--json] [--port PORT]")
-		fs.PrintDefaults()
-	}
-	if cont, code := parseFlagSet(fs, args); !cont {
-		return code
-	}
-	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "discover does not accept positional arguments")
-		return 2
-	}
-	if *timeout <= 0 {
-		fmt.Fprintln(stderr, "--timeout must be greater than zero")
-		return 2
-	}
-	if *port < 0 || *port > 65535 {
-		fmt.Fprintln(stderr, "--port must be between 1 and 65535")
-		return 2
-	}
-	ctx, stop := signalContext()
-	defer stop()
-	discoveryPort := *port
-	if discoveryPort == 0 {
-		discoveryPort = mdns.DefaultPort
-	}
-	endpoints, err := mdns.Browse(ctx, *timeout, mdns.Options{Port: discoveryPort})
-	if err != nil {
-		fmt.Fprintf(stderr, "discovery failed: %v\n", err)
-		return 1
-	}
-	if *jsonOutput {
-		if endpoints == nil {
-			endpoints = []mdns.Endpoint{}
-		}
-		encoder := json.NewEncoder(stdout)
-		encoder.SetIndent("", "  ")
-		if err := encoder.Encode(endpoints); err != nil {
-			fmt.Fprintf(stderr, "failed to encode discovery results: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-	if len(endpoints) == 0 {
-		fmt.Fprintln(stdout, "No agents found.")
-		return 0
-	}
-	fmt.Fprintf(stdout, "Found %d agent(s):\n", len(endpoints))
-	for _, endpoint := range endpoints {
-		fmt.Fprintf(stdout, "%s (%s) port %d\n", endpoint.Instance, endpoint.Host, endpoint.Port)
-		for _, ip := range endpoint.IPs {
-			fmt.Fprintf(stdout, "  address: %s\n", ip)
-		}
-		fmt.Fprintf(stdout, "  version: %s\n", endpoint.TXTValue("v"))
-		fmt.Fprintf(stdout, "  TLS fingerprint: %s\n", endpoint.TXTValue("fp"))
-	}
-	return 0
 }
 
 // runLSP handles lsp list / install / uninstall.

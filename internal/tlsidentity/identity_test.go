@@ -1,4 +1,4 @@
-package lan
+package tlsidentity
 
 import (
 	"crypto/sha256"
@@ -119,7 +119,7 @@ func TestIdentityTLSHandshake(t *testing.T) {
 
 	verified := false
 	client, err := tls.Dial("tcp", listener.Addr().String(), &tls.Config{
-		// The certificate is self-signed and pinned by the discovery response.
+		// The certificate is self-signed and can be pinned by its fingerprint.
 		InsecureSkipVerify: true,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {

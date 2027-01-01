@@ -1,5 +1,6 @@
-// Package lan manages the self-signed TLS identity used by the LAN listener.
-package lan
+// Package tlsidentity manages the self-signed TLS identity used by the local
+// loopback QUIC listener.
+package tlsidentity
 
 import (
 	"crypto/ecdsa"
@@ -28,7 +29,7 @@ const (
 	KeyFileName = "server.key"
 )
 
-// Identity is the self-signed LAN TLS certificate and its SHA-256 fingerprint.
+// Identity is the self-signed local TLS certificate and its SHA-256 fingerprint.
 type Identity struct {
 	Certificate tls.Certificate
 	Fingerprint [sha256.Size]byte
@@ -103,8 +104,8 @@ func LoadOrCreate(dir string) (*Identity, error) {
 	}, nil
 }
 
-// TLSConfig returns the TLS configuration for the LAN listener. TLS 1.2 is the
-// minimum protocol version.
+// TLSConfig returns the TLS configuration for the local listener. TLS 1.2 is
+// the minimum protocol version; the transport raises it to TLS 1.3.
 func (i *Identity) TLSConfig() *tls.Config {
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,

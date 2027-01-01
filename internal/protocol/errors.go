@@ -15,19 +15,7 @@ const (
 	CodeCanceled           = "canceled"
 	CodeResourceExhausted  = "resource_exhausted"
 
-	CodeInvalidPath      = "invalid_path"
-	CodeOutsideWorkspace = "outside_workspace"
-	CodeNotFound         = "not_found"
-	CodeAlreadyExists    = "already_exists"
-	CodeInvalidEncoding  = "invalid_encoding"
-	CodeFileTooLarge     = "file_too_large"
-	CodeIsDirectory      = "is_directory"
-	CodeNotDirectory     = "not_directory"
-	CodeWatchExists      = "watch_exists"
-	CodeWatchNotFound    = "watch_not_found"
-	CodeWatchError       = "watch_error"
-	CodePermissionDenied = "permission_denied"
-	CodeIOError          = "io_error"
+	CodeNotFound = "not_found"
 
 	CodeInvalidLanguage   = "invalid_language"
 	CodeServerNotFound    = "server_not_found"
@@ -43,7 +31,6 @@ const (
 	CodeUnsupportedTarget = "unsupported_target"
 	CodeDownloadFailed    = "download_failed"
 	CodeUnsafeArchive     = "unsafe_archive"
-	CodeCommandNotFound   = "command_not_found"
 	CodeResizeFailed      = "resize_failed"
 	CodeLSPError          = "lsp_error"
 )
@@ -58,14 +45,12 @@ type ErrorCodeSpec struct {
 
 // Error categories used by the catalog.
 const (
-	ErrorCategoryProtocol   = "protocol"
-	ErrorCategoryAuth       = "auth"
-	ErrorCategoryFilesystem = "filesystem"
-	ErrorCategoryLSP        = "lsp"
-	ErrorCategorySession    = "session"
-	ErrorCategoryInstaller  = "installer"
-	ErrorCategoryTerminal   = "terminal"
-	ErrorCategoryTask       = "task"
+	ErrorCategoryProtocol  = "protocol"
+	ErrorCategoryAuth      = "auth"
+	ErrorCategoryLSP       = "lsp"
+	ErrorCategorySession   = "session"
+	ErrorCategoryInstaller = "installer"
+	ErrorCategoryTerminal  = "terminal"
 )
 
 // errorCodeCatalog is the single source of truth for code-to-message mapping.
@@ -80,19 +65,7 @@ var errorCodeCatalog = []ErrorCodeSpec{
 	{CodeUnauthorized, ErrorCategoryAuth, "Missing or invalid Bearer token."},
 	{CodeRateLimited, ErrorCategoryAuth, "Too many failed authentication attempts. Try again later."},
 	{CodeResourceExhausted, ErrorCategorySession, "A connection resource limit has been reached."},
-	{CodeInvalidPath, ErrorCategoryFilesystem, "The supplied path is invalid."},
-	{CodeOutsideWorkspace, ErrorCategoryFilesystem, "The resolved path is outside the workspace root."},
-	{CodeNotFound, ErrorCategoryFilesystem, "The requested resource was not found."},
-	{CodeAlreadyExists, ErrorCategoryFilesystem, "The target already exists."},
-	{CodeInvalidEncoding, ErrorCategoryFilesystem, "The requested encoding is invalid or the content cannot be decoded."},
-	{CodeFileTooLarge, ErrorCategoryFilesystem, "The file exceeds the configured size limit."},
-	{CodeIsDirectory, ErrorCategoryFilesystem, "The path is a directory."},
-	{CodeNotDirectory, ErrorCategoryFilesystem, "The path is not a directory."},
-	{CodeWatchExists, ErrorCategoryFilesystem, "A filesystem watch with this id already exists."},
-	{CodeWatchNotFound, ErrorCategoryFilesystem, "No filesystem watch exists with this id."},
-	{CodeWatchError, ErrorCategoryFilesystem, "The filesystem watcher reported an error."},
-	{CodePermissionDenied, ErrorCategoryFilesystem, "Permission to access the path was denied."},
-	{CodeIOError, ErrorCategoryFilesystem, "A filesystem operation failed."},
+	{CodeNotFound, ErrorCategorySession, "The requested resource was not found."},
 	{CodeInvalidLanguage, ErrorCategoryLSP, "The requested language is not supported."},
 	{CodeServerNotFound, ErrorCategoryLSP, "The language server executable was not found."},
 	{CodeSessionExists, ErrorCategorySession, "A session with this id already exists."},
@@ -107,7 +80,6 @@ var errorCodeCatalog = []ErrorCodeSpec{
 	{CodeUnsupportedTarget, ErrorCategoryInstaller, "The current OS/architecture is not supported by this operation."},
 	{CodeDownloadFailed, ErrorCategoryInstaller, "The download failed."},
 	{CodeUnsafeArchive, ErrorCategoryInstaller, "The archive contains an unsafe path or link."},
-	{CodeCommandNotFound, ErrorCategoryTask, "The command was not found or is not executable."},
 	{CodeResizeFailed, ErrorCategoryTerminal, "The terminal could not be resized."},
 	{CodeLSPError, ErrorCategoryLSP, "The language server reported an error."},
 }

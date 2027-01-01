@@ -34,16 +34,15 @@ func (e *ProtocolError) Error() string {
 // populate both the envelope fields and the typed payload; callers use the
 // generated methods rather than constructing it directly.
 type requestOptions struct {
-	// Channel is one of system, fs, lsp, installer, terminal or task.
+	// Channel is one of system, lsp or terminal.
 	Channel string
 	// Action is the channel-specific action name.
 	Action string
 	// SessionID is the optional session id for session-scoped operations.
 	SessionID string
-	// Language is the optional language identifier for LSP and installer actions.
+	// Language is the optional language identifier for LSP actions.
 	Language string
-	// WorkspaceRoot is the optional workspace root for filesystem, LSP, terminal
-	// and task actions.
+	// WorkspaceRoot is the optional workspace root for LSP and terminal actions.
 	WorkspaceRoot string
 
 	// payload is the typed payload encoded as msgp. It is intentionally
@@ -88,79 +87,16 @@ type HostInfo struct {
 type FeatureSet struct {
 	// System indicates the system channel, which is always enabled.
 	System bool
-	// FS indicates the filesystem channel.
-	FS bool
 	// LSP indicates the language server channel.
 	LSP bool
-	// Installer indicates the language server installer channel.
-	Installer bool
 	// Terminal indicates the interactive terminal channel.
 	Terminal bool
-	// Task indicates the streaming command channel.
-	Task bool
-	// Forward indicates the TCP port-forwarding channel.
-	Forward bool
 }
 
 // PingResult is returned by Session.Ping.
 type PingResult struct {
 	// Time is the agent's current UTC time in RFC 3339 format.
 	Time string
-}
-
-// Server describes a discovered or manually configured agent endpoint.
-//
-// Address, Port and Fingerprint are sufficient for Client.Connect. Hostname and
-// Version are informational and are filled for discovered servers. An empty
-// Fingerprint relies on token authentication alone; a pinned fingerprint is
-// recommended for LAN endpoints.
-type Server struct {
-	// Address is the host name or IP address of the agent.
-	Address string
-	// Port is the QUIC port. For LAN agents it is the TLS port published by
-	// mDNS (random unless lan.port is fixed); for a local agent it is the
-	// loopback port (58920 by default).
-	Port int
-	// Hostname is the agent host name, available from discovery.
-	Hostname string
-	// Version is the agent version, available from discovery.
-	Version string
-	// Fingerprint is the lowercase SHA-256 TLS certificate fingerprint. It may
-	// be passed with or without colon separators; the client normalizes it.
-	Fingerprint string
-}
-
-// ServerList is a gomobile-friendly list of discovered servers.
-type ServerList struct {
-	items []Server
-}
-
-// Count returns the number of discovered servers.
-func (l *ServerList) Count() int {
-	if l == nil {
-		return 0
-	}
-	return len(l.items)
-}
-
-// At returns a copy of the server at index, or nil when index is out of range.
-func (l *ServerList) At(index int) *Server {
-	if l == nil || index < 0 || index >= len(l.items) {
-		return nil
-	}
-	item := l.items[index]
-	return &item
-}
-
-// FSChange describes one coalesced filesystem change inside an fs/changed event.
-type FSChange struct {
-	// Path is the absolute path of the changed entry.
-	Path string
-	// RelativePath is the path relative to the watched directory.
-	RelativePath string
-	// Op contains one or more of create, write, remove, rename and chmod joined
-	// by "|".
-	Op string
 }
 
 // Event is a server-initiated message delivered to an EventHandler.
@@ -174,13 +110,13 @@ type FSChange struct {
 // message in PayloadJSON. Their payload is intentionally not interpreted, so
 // OK, ErrorCode and the other typed fields are not meaningful for those events.
 type Event struct {
-	// Channel is one of system, fs, lsp, installer, terminal, task or forward.
+	// Channel is one of system, lsp or terminal.
 	Channel string
 	// Action is the event action name.
 	Action string
-	// SessionID correlates LSP, terminal, task, watch and install events.
+	// SessionID correlates LSP, terminal and LSP install events.
 	SessionID string
-	// Language is the language identifier for LSP and installer events.
+	// Language is the language identifier for LSP events.
 	Language string
 	// WorkspaceRoot is the workspace root supplied by the agent when present.
 	WorkspaceRoot string
@@ -200,60 +136,47 @@ type Event struct {
 	// ErrorMessage is the error detail from an error object or an installer
 	// failure string.
 	ErrorMessage string
-	// Data contains decoded output bytes for terminal and task output events.
+	// Data contains decoded output bytes for terminal output events.
 	// The wire payload is Base64; the client decodes it before delivery.
 	Data []byte
 	// Text contains the decoded text for known text events such as lsp/stderr.
 	Text string
-	// Stream is stdout or stderr for task output events.
-	Stream string
-	// ExitCode is the process exit code for lsp, terminal and task exit events.
+	// ExitCode is the process exit code for lsp and terminal exit events.
 	ExitCode int
 	// Signal is the terminating signal name when available.
 	Signal string
-	// WatchID is the watch identifier for fs changed/error events.
-	WatchID string
-	// Path is the watched root for fs changed events.
-	Path string
-	// Time is the RFC 3339 batch time for fs changed events.
-	Time string
-	// Percent is the installation progress percentage for installer progress events.
+	// Percent is the installation progress percentage for LSP install progress events.
 	Percent int
-	// Status is the human-readable installer progress status.
+	// Status is the human-readable LSP install progress status.
 	Status string
-	// Done reports whether an installer progress event is the final event.
+	// Done reports whether an LSP install progress event is the final event.
 	Done bool
-
-	changes []FSChange
-}
-
-// ChangeCount returns the number of filesystem changes in an fs/changed event.
-func (e *Event) ChangeCount() int {
-	if e == nil {
-		return 0
-	}
-	return len(e.changes)
-}
-
-// ChangeAt returns a copy of the change at index, or nil when out of range.
-func (e *Event) ChangeAt(index int) *FSChange {
-	if e == nil || index < 0 || index >= len(e.changes) {
-		return nil
-	}
-	item := e.changes[index]
-	return &item
+	// DroppedEvents is set by the SDK's bounded event queue on the first event
+	// delivered for a session/channel after one or more preceding events for
+	// that same session/channel were dropped. It is the number of lost events
+	// (zero when no loss occurred). The SDK attaches the count to the next
+	// delivered event rather than emitting a separate synthetic event.
+	DroppedEvents int
+	// DroppedBytes is the approximate payload size of the events counted by
+	// DroppedEvents. It is SDK-local metadata and is not carried on the wire.
+	DroppedBytes int64
 }
 
 // EventHandler receives asynchronous events from a Session.
 //
 // Callbacks are invoked sequentially on a background goroutine. Swift and
 // Objective-C callers should dispatch UI work to the main thread. A callback
-// may call Session methods, including Close, but should return quickly; a slow
-// callback delays subsequent events while requests are still processed.
+// may call Session methods, including Close, and those requests are serviced
+// even while the callback is waiting. The SDK event queue is bounded; a slow
+// callback can cause high-volume terminal output or LSP stderr to be
+// dropped, with DroppedEvents/DroppedBytes reported on the next event for that
+// session/channel. Return quickly to avoid such loss.
 //
-// OnEvent receives every server-initiated event after the initial system/ready
-// event, which is consumed by Connect and exposed through Session.Host. OnClosed
-// is called once after an unexpected connection loss, after queued events have
+// OnEvent receives server-initiated events after the initial system/ready
+// event, which is consumed by ConnectLocal and exposed through Session.Host. Under
+// queue pressure events may be dropped as described on eventQueue; the next
+// event for the affected session/channel carries the loss counts. OnClosed is
+// called once after an unexpected connection loss, after queued events have
 // been delivered. It is not called when the application calls Session.Close
 // explicitly. The session releases its reference to the handler after OnClosed
 // or after an explicit Close, so an app that owns both the session and the

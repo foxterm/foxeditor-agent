@@ -35,8 +35,6 @@ const (
 	MessageTypeAuthChallenge
 	MessageTypeAuthFinish
 	MessageTypeAuthOK
-	MessageTypeData
-	MessageTypeTunnelEnd
 )
 
 // Message is the binary envelope exchanged on a QUIC stream. Payload carries a
@@ -137,45 +135,6 @@ type AuthOK struct {
 	Capabilities uint64
 }
 
-// ForwardRequest is the typed payload for forward/open and forward/close.
-type ForwardRequest struct {
-	Host     string
-	Port     int
-	TunnelID string
-}
-
-// ForwardInfo describes one open forward tunnel.
-type ForwardInfo struct {
-	TunnelID string
-	Host     string
-	Port     int
-}
-
-// ForwardOpenResult is the typed response for forward/open.
-type ForwardOpenResult struct {
-	OK       bool
-	TunnelID string
-}
-
-// ForwardConnectResult acknowledges the first message on a forward tunnel
-// stream before the stream switches to raw data frames.
-type ForwardConnectResult struct {
-	OK bool
-}
-
-// ForwardCloseResult is the typed response for forward/close.
-type ForwardCloseResult struct {
-	OK       bool
-	TunnelID string
-	Closed   bool
-}
-
-// ForwardListResult is the typed response for forward/list.
-type ForwardListResult struct {
-	OK      bool
-	Tunnels []ForwardInfo
-}
-
 // TerminalRequest is the typed payload for terminal channel requests.
 type TerminalRequest struct {
 	SessionID     string
@@ -255,66 +214,6 @@ type TerminalExitEvent struct {
 	Signal   string
 }
 
-// TaskRequest is the typed payload for task channel requests.
-type TaskRequest struct {
-	SessionID     string
-	WorkspaceRoot string
-	Command       string
-	Args          []string
-	HasArgs       bool
-	Shell         string
-	Cwd           string
-	Env           map[string]string
-}
-
-// TaskStartResult is the typed response for task run/start/exec.
-type TaskStartResult struct {
-	OK        bool
-	SessionID string
-	PID       int
-	Command   string
-	Mode      string
-	Cwd       string
-}
-
-// TaskCancelResult is the typed response for task cancel.
-type TaskCancelResult struct {
-	OK         bool
-	SessionID  string
-	Cancelling bool
-}
-
-// TaskInfo is one task entry in a list result.
-type TaskInfo struct {
-	SessionID string
-	Command   string
-	Mode      string
-	Cwd       string
-	PID       int
-	StartedAt time.Time
-}
-
-// TaskListResult is the typed response for task list.
-type TaskListResult struct {
-	OK    bool
-	Tasks []TaskInfo
-}
-
-// TaskOutputEvent is the typed task/output event payload.
-type TaskOutputEvent struct {
-	OK       bool
-	Stream   string
-	Data     []byte
-	Encoding string
-}
-
-// TaskExitEvent is the typed task/exit event payload.
-type TaskExitEvent struct {
-	OK       bool
-	ExitCode int
-	Signal   string
-}
-
 // SystemRequest is the typed payload for system channel requests that carry
 // no parameters.
 type SystemRequest struct{}
@@ -344,118 +243,6 @@ type FeaturesResult struct {
 type PingResult struct {
 	OK   bool
 	Time time.Time
-}
-
-// FSRequest is the typed payload for filesystem channel requests.
-type FSRequest struct {
-	WorkspaceRoot  string
-	Path           string
-	Encoding       string
-	Content        []byte
-	From           string
-	To             string
-	Recursive      bool
-	Overwrite      bool
-	IncludeIgnored bool
-	ID             string
-	WatchID        string
-	SessionID      string
-}
-
-// FSEntry is one direct child returned by fs list.
-type FSEntry struct {
-	Name         string
-	Path         string
-	RelativePath string
-	IsDir        bool
-	IsSymlink    bool
-	Size         int64
-	ModTime      time.Time
-	Mode         string
-}
-
-// FSListResult is the typed response for fs list.
-type FSListResult struct {
-	OK            bool
-	WorkspaceRoot string
-	Path          string
-	Entries       []FSEntry
-}
-
-// FSReadResult is the typed response for fs read. Content carries raw bytes.
-type FSReadResult struct {
-	OK            bool
-	WorkspaceRoot string
-	Path          string
-	Encoding      string
-	Content       []byte
-	Size          int64
-	ModTime       time.Time
-	Mode          string
-}
-
-// FSWriteResult is the typed response for fs write.
-type FSWriteResult struct {
-	OK            bool
-	WorkspaceRoot string
-	Path          string
-	Encoding      string
-	Size          int64
-	ModTime       time.Time
-}
-
-// FSPathResult is the typed response for fs mkdir and fs delete.
-type FSPathResult struct {
-	OK            bool
-	WorkspaceRoot string
-	Path          string
-}
-
-// FSRenameResult is the typed response for fs rename.
-type FSRenameResult struct {
-	OK            bool
-	WorkspaceRoot string
-	From          string
-	To            string
-}
-
-// FSWatchResult is the typed response for fs watch.
-type FSWatchResult struct {
-	OK            bool
-	WatchID       string
-	WorkspaceRoot string
-	Path          string
-}
-
-// FSUnwatchResult is the typed response for fs unwatch.
-type FSUnwatchResult struct {
-	OK        bool
-	WatchID   string
-	Unwatched bool
-}
-
-// FSChange is one file change merged within a debounce window.
-type FSChange struct {
-	Path         string
-	RelativePath string
-	Op           string
-}
-
-// FSChangedEvent is the typed payload of fs/changed.
-type FSChangedEvent struct {
-	OK            bool
-	WatchID       string
-	WorkspaceRoot string
-	Path          string
-	Changes       []FSChange
-	Time          time.Time
-}
-
-// FSErrorEvent is the typed payload of fs/error.
-type FSErrorEvent struct {
-	OK      bool
-	Code    string
-	Message string
 }
 
 // LSPRequest is the typed payload for LSP channel control requests. LSP
@@ -522,13 +309,13 @@ type LSPExitEvent struct {
 	Signal   string
 }
 
-// InstallerRequest is the typed payload for installer channel requests.
+// InstallerRequest is the typed payload for LSP install and registry requests.
 type InstallerRequest struct {
 	Language  string
 	SessionID string
 }
 
-// InstallerLanguage is one language in an installer list result.
+// InstallerLanguage is one language in the LSP registry result.
 type InstallerLanguage struct {
 	Language     string
 	Name         string
@@ -544,13 +331,13 @@ type InstallerLanguage struct {
 	Repo         string
 }
 
-// InstallerListResult is the typed response for installer list and status.
+// InstallerListResult is the typed response for LSP languages and status.
 type InstallerListResult struct {
 	OK        bool
 	Languages []InstallerLanguage
 }
 
-// InstallerInstallResult is the typed response for installer install.
+// InstallerInstallResult is the typed response for LSP install.
 type InstallerInstallResult struct {
 	OK       bool
 	Language string
@@ -559,7 +346,7 @@ type InstallerInstallResult struct {
 	Binaries []string
 }
 
-// InstallerUninstallResult is the typed response for installer uninstall.
+// InstallerUninstallResult is the typed response for LSP uninstall.
 type InstallerUninstallResult struct {
 	OK           bool
 	Language     string
@@ -567,7 +354,7 @@ type InstallerUninstallResult struct {
 	RemovedPaths []string
 }
 
-// InstallerProgressEvent is the typed payload of installer/progress.
+// InstallerProgressEvent is the typed payload of lsp/progress.
 type InstallerProgressEvent struct {
 	OK       bool
 	Language string

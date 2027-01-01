@@ -25,13 +25,9 @@ func hostInfoFromProtocol(info protocol.HostInfo) *HostInfo {
 
 func featureSetFromMap(features map[string]bool) *FeatureSet {
 	return &FeatureSet{
-		System:    features[protocol.ChannelSystem],
-		FS:        features[protocol.ChannelFS],
-		LSP:       features[protocol.ChannelLSP],
-		Installer: features[protocol.ChannelInstaller],
-		Terminal:  features[protocol.ChannelTerminal],
-		Task:      features[protocol.ChannelTask],
-		Forward:   features[protocol.ChannelForward],
+		System:   features[protocol.ChannelSystem],
+		LSP:      features[protocol.ChannelLSP],
+		Terminal: features[protocol.ChannelTerminal],
 	}
 }
 

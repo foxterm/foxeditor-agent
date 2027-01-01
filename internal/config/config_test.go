@@ -9,7 +9,7 @@ import (
 )
 
 // TestLoadCreatesSecureDefaultConfig verifies that the first run generates an fxe_ token,
-// 0600 permissions, and all feature flags enabled.
+// 0600 permissions, the three local feature flags, and no remote settings.
 func TestLoadCreatesSecureDefaultConfig(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)
@@ -29,11 +29,8 @@ func TestLoadCreatesSecureDefaultConfig(t *testing.T) {
 	if cfg.Host != DefaultHost || cfg.Port != DefaultPort {
 		t.Fatalf("invalid default address: %s:%d", cfg.Host, cfg.Port)
 	}
-	if !cfg.LAN.Enabled || cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != DefaultLANPort || !cfg.MDNS.Enabled {
-		t.Fatalf("invalid default LAN config: %+v", cfg.LAN)
-	}
-	if !cfg.EnableFS || !cfg.EnableLSP || !cfg.EnableTerminal || !cfg.EnableTask || !cfg.EnableInstaller {
-		t.Fatalf("all default feature flags should be enabled: %+v", cfg)
+	if !cfg.EnableLSP || !cfg.EnableTerminal {
+		t.Fatalf("all default local feature flags should be enabled: %+v", cfg)
 	}
 	info, err := os.Stat(store.Path())
 	if err != nil {
@@ -58,9 +55,14 @@ func TestLoadCreatesSecureDefaultConfig(t *testing.T) {
 	if err := json.Unmarshal(raw, &object); err != nil {
 		t.Fatalf("config file is not valid JSON: %v", err)
 	}
-	for _, key := range []string{"host", "port", "lan", "token", "enable_fs", "enable_lsp", "enable_terminal", "enable_task", "enable_installer"} {
+	for _, key := range []string{"host", "port", "token", "enable_lsp", "enable_terminal"} {
 		if _, ok := object[key]; !ok {
 			t.Fatalf("config file is missing field %q", key)
+		}
+	}
+	for _, key := range []string{"lan", "mdns", "enable_fs", "enable_task", "enable_installer", "enable_forward", "forward_allow_hosts"} {
+		if _, ok := object[key]; ok {
+			t.Fatalf("local-only config file must not persist removed field %q", key)
 		}
 	}
 }
@@ -78,7 +80,6 @@ func TestPartialConfigMergesDefaults(t *testing.T) {
 	data := []byte(`{
 		"port": 6001,
 		"token": "fxe_existing",
-		"enable_fs": false,
 		"enable_terminal": false,
 		"lsp": {"go": {"command": "~/custom/gopls", "args": ["-rpc.trace"], "env": {"GOFLAGS": "-mod=mod"}}}
 	}`)
@@ -98,13 +99,10 @@ func TestPartialConfigMergesDefaults(t *testing.T) {
 	if cfg.Port != 6001 {
 		t.Fatalf("port should be 6001, got %d", cfg.Port)
 	}
-	if cfg.EnableFS || cfg.EnableTerminal {
+	if cfg.EnableTerminal {
 		t.Fatalf("explicitly disabled flags were overwritten: %+v", cfg)
 	}
-	if !cfg.LAN.Enabled || cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != DefaultLANPort || !cfg.MDNS.Enabled {
-		t.Fatalf("missing LAN settings should use defaults, got %+v", cfg.LAN)
-	}
-	if !cfg.EnableLSP || !cfg.EnableTask || !cfg.EnableInstaller {
+	if !cfg.EnableLSP {
 		t.Fatalf("unspecified flags should default to enabled: %+v", cfg)
 	}
 	if cfg.Token != "fxe_existing" {
@@ -133,9 +131,10 @@ func TestPartialConfigMergesDefaults(t *testing.T) {
 	}
 }
 
-// TestPartialLANConfigMergesDefaults verifies that omitted LAN fields keep
-// defaults while explicit values override them.
-func TestPartialLANConfigMergesDefaults(t *testing.T) {
+// TestLegacyRemoteConfigStillLoads verifies that an old agent.json containing
+// removed LAN/MDNS/FS/task/forward/installer fields still loads, exposes only
+// the local feature set, and is cleaned up on the next save.
+func TestLegacyRemoteConfigStillLoads(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)
 	if err != nil {
@@ -144,21 +143,60 @@ func TestPartialLANConfigMergesDefaults(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := os.WriteFile(store.Path(), []byte(`{"token":"fxe_existing","lan":{"enabled":false,"port":6002}}`), 0o600); err != nil {
+	legacy := []byte(`{
+		"host": "127.0.0.1",
+		"port": 58920,
+		"lan": {"enabled": true, "host": "0.0.0.0", "port": 6002},
+		"mdns": {"enabled": true},
+		"token": "fxe_existing",
+		"enable_fs": true,
+		"enable_task": true,
+		"enable_installer": true,
+		"enable_forward": true,
+		"forward_allow_hosts": ["*"],
+		"enable_lsp": false,
+		"enable_terminal": true,
+		"session_resume_seconds": 120,
+		"lsp": {"go": {"command": "~/custom/gopls"}}
+	}`)
+	if err := os.WriteFile(store.Path(), legacy, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	cfg, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.LAN.Enabled {
-		t.Fatalf("explicitly disabled LAN flag was overwritten: %+v", cfg.LAN)
+	if cfg.Token != "fxe_existing" {
+		t.Fatalf("existing token should be preserved")
 	}
-	if cfg.LAN.Host != DefaultLANHost || cfg.LAN.Port != 6002 {
-		t.Fatalf("LAN defaults or overrides are wrong: %+v", cfg.LAN)
+	if cfg.EnableLSP || !cfg.EnableTerminal {
+		t.Fatalf("local feature flags were not preserved: %+v", cfg)
 	}
-	if !cfg.MDNS.Enabled {
-		t.Fatalf("mDNS should be enabled by default: %+v", cfg.MDNS)
+	if cfg.SessionResumeSeconds != 120 {
+		t.Fatalf("session resume setting was not preserved: %d", cfg.SessionResumeSeconds)
+	}
+	if cfg.LSP["go"].Command != "~/custom/gopls" {
+		t.Fatalf("LSP configuration was not preserved: %+v", cfg.LSP)
+	}
+	features := cfg.Features()
+	if len(features) != 3 || !features["system"] || features["lsp"] || !features["terminal"] {
+		t.Fatalf("unexpected local feature set: %+v", features)
+	}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	raw, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatalf("saved config is not valid JSON: %v", err)
+	}
+	for _, key := range []string{"lan", "mdns", "enable_fs", "enable_task", "enable_installer", "enable_forward", "forward_allow_hosts"} {
+		if _, ok := object[key]; ok {
+			t.Fatalf("legacy field %q was not removed on save", key)
+		}
 	}
 }
 
@@ -181,9 +219,6 @@ func TestLoadGeneratesMissingToken(t *testing.T) {
 	}
 	if !strings.HasPrefix(cfg.Token, TokenPrefix) || len(cfg.Token) != len(TokenPrefix)+TokenBytes*2 {
 		t.Fatalf("invalid auto-generated token format: %q", cfg.Token)
-	}
-	if cfg.EnableTask {
-		t.Fatalf("explicit enable_task=false should be preserved")
 	}
 	reloaded, err := store.Load()
 	if err != nil {
@@ -273,32 +308,11 @@ func TestValidation(t *testing.T) {
 	if err := cfg.Validate(); err == nil {
 		t.Fatalf("non-loopback host should be rejected")
 	}
-	cfg = &Config{
-		Host:  "127.0.0.1",
-		Port:  58920,
-		Token: "fxe_ok",
-		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 58920},
-	}
-	if err := cfg.Validate(); err == nil {
-		t.Fatalf("LAN port equal to the loopback port should be rejected")
-	}
-	cfg = &Config{
-		Host:  "127.0.0.1",
-		Port:  58920,
-		Token: "fxe_ok",
-		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 70000},
-	}
-	if err := cfg.Validate(); err == nil {
-		t.Fatalf("invalid LAN port should be rejected")
-	}
-	cfg = &Config{
-		Host:  "127.0.0.1",
-		Port:  58920,
-		Token: "fxe_ok",
-		LAN:   LANConfig{Enabled: true, Host: "0.0.0.0", Port: 0},
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("valid LAN config should not fail: %v", err)
+	for _, host := range []string{"localhost", "::1"} {
+		cfg = &Config{Host: host, Port: 58920, Token: "fxe_ok"}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("loopback host %q should be accepted: %v", host, err)
+		}
 	}
 }
 

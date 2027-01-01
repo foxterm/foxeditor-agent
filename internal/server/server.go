@@ -5,7 +5,6 @@ package server
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -23,14 +22,10 @@ import (
 	"github.com/tinylib/msgp/msgp"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
-	agentfs "github.com/foxterm/foxeditor-agent/internal/fs"
-	"github.com/foxterm/foxeditor-agent/internal/lan"
 	"github.com/foxterm/foxeditor-agent/internal/lsp"
-	"github.com/foxterm/foxeditor-agent/internal/mdns"
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/shellenv"
-	"github.com/foxterm/foxeditor-agent/internal/task"
 	"github.com/foxterm/foxeditor-agent/internal/terminal"
+	"github.com/foxterm/foxeditor-agent/internal/tlsidentity"
 	"github.com/foxterm/foxeditor-agent/internal/transport"
 )
 
@@ -46,10 +41,6 @@ type Options struct {
 	LSPRoot string
 	// TLSDir is the self-signed TLS identity directory.
 	TLSDir string
-	// MDNS configures advertisement behavior.
-	MDNS mdns.Options
-	// AdvertiseIPs overrides the addresses published by mDNS (tests).
-	AdvertiseIPs []net.IP
 	// ConfigStore enables reloading token rotations from the configuration
 	// file. It may be nil in tests and embedded usage.
 	ConfigStore *config.Store
@@ -57,42 +48,34 @@ type Options struct {
 
 // Server is the FoxEditor Agent QUIC service.
 type Server struct {
-	cfg          *config.Config
-	version      string
-	logger       *log.Logger
-	lspRoot      string
-	tlsIdentity  *lan.Identity
-	started      time.Time
-	limiter      *transport.Limiter
-	mdnsOptions  mdns.Options
-	advertiseIPs []net.IP
-	configStore  *config.Store
-	token        string
+	cfg         *config.Config
+	version     string
+	logger      *log.Logger
+	lspRoot     string
+	tlsIdentity *tlsidentity.Identity
+	started     time.Time
+	limiter     *transport.Limiter
+	configStore *config.Store
+	token       string
 
 	resolver      *lsp.Resolver
 	installer     *lsp.Installer
 	pool          *lsp.Pool
-	fsManager     *agentfs.Manager
 	terminal      *terminal.Manager
-	tasks         *task.Runner
 	processCtx    context.Context
 	processCancel context.CancelFunc
 
 	sessionsMu    sync.Mutex
 	sessionStates map[string]*sessionState
 
-	mu             sync.Mutex
-	localListener  *transport.Listener
-	remoteListener *transport.Listener
-	advertiser     *mdns.Advertiser
-	connections    map[*connection]struct{}
-	localAddr      net.Addr
-	remoteAddr     net.Addr
-	mdnsActive     bool
-	running        bool
-	runCtx         context.Context
-	runCancel      context.CancelFunc
-	wg             sync.WaitGroup
+	mu            sync.Mutex
+	localListener *transport.Listener
+	connections   map[*connection]struct{}
+	localAddr     net.Addr
+	running       bool
+	runCtx        context.Context
+	runCancel     context.CancelFunc
+	wg            sync.WaitGroup
 
 	stopOnce sync.Once
 }
@@ -128,7 +111,7 @@ func New(cfg *config.Config, opts Options) (*Server, error) {
 			tlsDir = filepath.Join(dir, "tls")
 		}
 	}
-	identity, err := lan.LoadOrCreate(tlsDir)
+	identity, err := tlsidentity.LoadOrCreate(tlsDir)
 	if err != nil {
 		return nil, fmt.Errorf("prepare TLS identity: %w", err)
 	}
@@ -141,8 +124,6 @@ func New(cfg *config.Config, opts Options) (*Server, error) {
 		tlsIdentity:   identity,
 		started:       time.Now().UTC(),
 		limiter:       transport.NewLimiter(5, 60*time.Second),
-		mdnsOptions:   opts.MDNS,
-		advertiseIPs:  append([]net.IP(nil), opts.AdvertiseIPs...),
 		configStore:   opts.ConfigStore,
 		token:         copied.Token,
 		connections:   make(map[*connection]struct{}),
@@ -153,15 +134,12 @@ func New(cfg *config.Config, opts Options) (*Server, error) {
 	server.resolver = lsp.NewResolver(lspRoot, copied.LSP)
 	server.installer = lsp.NewInstaller(lspRoot)
 	server.pool = lsp.NewPool(server.resolver, server.onLSPEvent, 0)
-	server.fsManager = agentfs.NewManager(server.onFSChange, shellenv.Home())
 	server.terminal = terminal.NewManager(server.onTerminalEvent)
-	server.tasks = task.NewRunner(server.onTaskEvent)
 	return server, nil
 }
 
-// Start binds the local and optional remote QUIC listeners, starts mDNS
-// advertisement, and begins accepting connections. Run wraps Start and waits
-// for cancellation.
+// Start binds the loopback QUIC listener and begins accepting connections. Run
+// wraps Start and waits for cancellation.
 func (s *Server) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.running {
@@ -181,38 +159,11 @@ func (s *Server) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("start local QUIC listener: %w", err)
 	}
-	var remoteListener *transport.Listener
-	if s.cfg.LAN.Enabled {
-		remoteAddress := net.JoinHostPort(s.cfg.LAN.Host, strconv.Itoa(s.cfg.LAN.Port))
-		remoteListener, err = transport.Listen(remoteAddress, transport.ServerOptions{
-			Token:     s.cfg.Token,
-			TLSConfig: tlsConfig,
-			Limiter:   s.limiter,
-			Logger:    s.logger,
-		})
-		if err != nil {
-			_ = localListener.Close()
-			return fmt.Errorf("start LAN QUIC listener: %w", err)
-		}
-	}
 	runCtx, runCancel := context.WithCancel(ctx)
-	var advertiser *mdns.Advertiser
-	if remoteListener != nil && s.cfg.MDNS.Enabled {
-		advertiser, err = s.startMDNS(runCtx, localListener, remoteListener)
-		if err != nil {
-			s.logger.Printf("mDNS advertisement unavailable: %v", err)
-		}
-	}
 
 	s.mu.Lock()
 	s.localListener = localListener
-	s.remoteListener = remoteListener
-	s.advertiser = advertiser
 	s.localAddr = localListener.Addr()
-	if remoteListener != nil {
-		s.remoteAddr = remoteListener.Addr()
-	}
-	s.mdnsActive = advertiser != nil
 	s.running = true
 	s.runCtx = runCtx
 	s.runCancel = runCancel
@@ -224,13 +175,6 @@ func (s *Server) Start(ctx context.Context) error {
 		defer s.wg.Done()
 		s.acceptLoop(runCtx, localListener)
 	}()
-	if remoteListener != nil {
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			s.acceptLoop(runCtx, remoteListener)
-		}()
-	}
 	if s.configStore != nil {
 		s.wg.Add(1)
 		go func() {
@@ -245,47 +189,11 @@ func (s *Server) Start(ctx context.Context) error {
 	}()
 
 	s.logger.Printf("foxeditor-agent %s local QUIC: %s", s.version, localListener.Addr())
-	if remoteListener != nil {
-		s.logger.Printf("foxeditor-agent %s remote QUIC: %s", s.version, remoteListener.Addr())
-	}
-	if advertiser != nil {
-		s.logger.Printf("mDNS advertised as %s", s.advertisedInstance())
-	}
 	return nil
 }
 
-func (s *Server) startMDNS(ctx context.Context, localListener, remoteListener *transport.Listener) (*mdns.Advertiser, error) {
-	serverID := localListener.ServerID()
-	fingerprint := localListener.Fingerprint()
-	shortID := hex.EncodeToString(serverID[:4])
-	remoteAddr, ok := remoteListener.Addr().(*net.UDPAddr)
-	if !ok {
-		return nil, errors.New("remote listener is not a UDP address")
-	}
-	txt := mdns.TXTForKeyValue(map[string]string{
-		"id":    hex.EncodeToString(serverID[:]),
-		"proto": strconv.Itoa(int(protocol.ProtocolVersionNumber)),
-		"alpn":  protocol.ALPN,
-		"fp":    hex.EncodeToString(fingerprint[:]),
-		"caps":  s.featureCapabilities(),
-		"v":     s.version,
-	})
-	service := mdns.Service{
-		Instance: "FoxEditor-" + shortID,
-		Host:     "foxeditor-" + shortID,
-		Port:     remoteAddr.Port,
-		TXT:      txt,
-		IPs:      s.advertiseIPs,
-	}
-	options := s.mdnsOptions
-	if options.Logger == nil {
-		options.Logger = s.logger
-	}
-	return mdns.StartAdvertiser(ctx, service, options)
-}
-
-// UpdateToken replaces the authentication token on both listeners and closes
-// active connections authenticated with the previous token.
+// UpdateToken replaces the authentication token on the local listener and
+// closes active connections authenticated with the previous token.
 func (s *Server) UpdateToken(token string) error {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -298,7 +206,6 @@ func (s *Server) UpdateToken(token string) error {
 	}
 	s.token = token
 	localListener := s.localListener
-	remoteListener := s.remoteListener
 	connections := make([]*connection, 0, len(s.connections))
 	for conn := range s.connections {
 		connections = append(connections, conn)
@@ -306,9 +213,6 @@ func (s *Server) UpdateToken(token string) error {
 	s.mu.Unlock()
 	if localListener != nil {
 		localListener.SetToken(token)
-	}
-	if remoteListener != nil {
-		remoteListener.SetToken(token)
 	}
 	for _, conn := range connections {
 		s.removeSessionsForConnection(conn)
@@ -372,29 +276,6 @@ func (s *Server) watchConfig(ctx context.Context) {
 	}
 }
 
-func (s *Server) advertisedInstance() string {
-	return "FoxEditor-" + hex.EncodeToString(s.tlsIdentity.Fingerprint[:4])
-}
-
-func (s *Server) featureCapabilities() string {
-	features := s.cfg.Features()
-	order := []string{
-		protocol.ChannelSystem,
-		protocol.ChannelFS,
-		protocol.ChannelLSP,
-		protocol.ChannelTerminal,
-		protocol.ChannelTask,
-		protocol.ChannelInstaller,
-	}
-	out := make([]string, 0, len(order))
-	for _, name := range order {
-		if features[name] {
-			out = append(out, name)
-		}
-	}
-	return strings.Join(out, ",")
-}
-
 func (s *Server) acceptLoop(ctx context.Context, listener *transport.Listener) {
 	for {
 		qconn, err := listener.Accept(ctx)
@@ -449,15 +330,12 @@ func (s *Server) serveConn(qconn *transport.Conn) {
 	}
 }
 
-// Stop closes listeners, advertisement, and active connections. It is
-// idempotent.
+// Stop closes the listener and active connections. It is idempotent.
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
 		s.mu.Lock()
 		cancel := s.runCancel
 		localListener := s.localListener
-		remoteListener := s.remoteListener
-		advertiser := s.advertiser
 		connections := make([]*connection, 0, len(s.connections))
 		for conn := range s.connections {
 			connections = append(connections, conn)
@@ -469,12 +347,6 @@ func (s *Server) Stop() {
 		}
 		if localListener != nil {
 			_ = localListener.Close()
-		}
-		if remoteListener != nil {
-			_ = remoteListener.Close()
-		}
-		if advertiser != nil {
-			_ = advertiser.Close()
 		}
 		for _, conn := range connections {
 			conn.close()
@@ -489,8 +361,6 @@ func (s *Server) Stop() {
 		s.closeAllSessions()
 		s.terminal.Close()
 		s.pool.Close()
-		s.tasks.Close()
-		s.fsManager.Close()
 	})
 }
 
@@ -511,31 +381,6 @@ func (s *Server) LocalAddr() net.Addr {
 	return s.localAddr
 }
 
-// RemoteAddr returns the LAN QUIC listener address, or nil when disabled.
-func (s *Server) RemoteAddr() net.Addr {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.remoteAddr
-}
-
-// MDNSActive reports whether the mDNS advertiser started.
-func (s *Server) MDNSActive() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.mdnsActive
-}
-
-// ServerID returns the stable server identifier derived from the TLS identity.
-func (s *Server) ServerID() [16]byte {
-	fingerprint := s.tlsIdentity.Fingerprint
-	var out [16]byte
-	copy(out[:], fingerprint[:16])
-	return out
-}
-
-// Fingerprint returns the TLS certificate fingerprint.
-func (s *Server) Fingerprint() [32]byte { return s.tlsIdentity.Fingerprint }
-
 // connection owns the resources shared by all streams of one QUIC connection.
 type connection struct {
 	server    *Server
@@ -546,31 +391,24 @@ type connection struct {
 	resolver  *lsp.Resolver
 	installer *lsp.Installer
 	pool      *lsp.Pool
-	fsManager *agentfs.Manager
 	terminal  *terminal.Manager
-	tasks     *task.Runner
 
-	mu        sync.Mutex
-	tunnels   map[string]forwardTarget
 	closeOnce sync.Once
 }
 
 func newConnection(server *Server, qconn *transport.Conn) *connection {
 	ctx, cancel := context.WithCancel(qconn.Context())
 	conn := &connection{
-		server:  server,
-		qconn:   qconn,
-		ctx:     ctx,
-		cancel:  cancel,
-		logger:  server.logger,
-		tunnels: make(map[string]forwardTarget),
+		server: server,
+		qconn:  qconn,
+		ctx:    ctx,
+		cancel: cancel,
+		logger: server.logger,
 	}
 	conn.resolver = server.resolver
 	conn.installer = server.installer
 	conn.pool = server.pool
-	conn.fsManager = server.fsManager
 	conn.terminal = server.terminal
-	conn.tasks = server.tasks
 	return conn
 }
 
@@ -692,33 +530,6 @@ func (c *connection) systemHostInfo(authenticated bool) protocol.HostInfo {
 	}
 }
 
-func (s *Server) onFSChange(batch agentfs.ChangeBatch) {
-	if batch.Error != "" {
-		s.sendEvent(protocol.ChannelFS, protocol.ActionError, batch.WatchID, "", batch.WorkspaceRoot, &protocol.FSErrorEvent{
-			Code:    protocol.CodeWatchError,
-			Message: batch.Error,
-		})
-		return
-	}
-	changes := make([]protocol.FSChange, len(batch.Changes))
-	for i, change := range batch.Changes {
-		changes[i] = protocol.FSChange{
-			Path:         change.Path,
-			RelativePath: change.RelativePath,
-			Op:           change.Op,
-		}
-	}
-	payload := &protocol.FSChangedEvent{
-		OK:            true,
-		WatchID:       batch.WatchID,
-		WorkspaceRoot: batch.WorkspaceRoot,
-		Path:          batch.Path,
-		Changes:       changes,
-		Time:          batch.Time,
-	}
-	s.sendEvent(protocol.ChannelFS, protocol.ActionChanged, batch.WatchID, "", batch.WorkspaceRoot, payload)
-}
-
 func (s *Server) onLSPEvent(ev lsp.Event) {
 	switch ev.Type {
 	case lsp.EventMessage:
@@ -748,20 +559,6 @@ func (s *Server) onTerminalEvent(ev terminal.Event) {
 	}
 }
 
-func (s *Server) onTaskEvent(ev task.Event) {
-	switch ev.Type {
-	case task.EventOutput:
-		s.sendEvent(protocol.ChannelTask, protocol.ActionOutput, ev.SessionID, "", "", &protocol.TaskOutputEvent{
-			OK:       true,
-			Stream:   ev.Stream,
-			Data:     ev.Data,
-			Encoding: "binary",
-		})
-	case task.EventExit:
-		s.sendEvent(protocol.ChannelTask, protocol.ActionExit, ev.SessionID, "", "", &protocol.TaskExitEvent{OK: true, ExitCode: ev.ExitCode, Signal: ev.Signal})
-	}
-}
-
 // client handles one QUIC stream. Its requests run in stream order.
 type client struct {
 	*connection
@@ -771,15 +568,15 @@ type client struct {
 }
 
 func (c *client) run() {
-	defer c.stream.Close()
+	defer func() {
+		// A session stream owns its logical session. Releasing the binding here
+		// (rather than only when the whole connection closes) keeps a closed
+		// stream from pinning an otherwise orphaned session indefinitely.
+		c.server.detachStream(c.stream)
+		_ = c.stream.Close()
+	}()
 	first, err := c.stream.ReadMessage()
 	if err != nil {
-		return
-	}
-	if first.Type == protocol.MessageTypeRequest &&
-		first.Channel == protocol.ChannelForward &&
-		first.Action == "connect" {
-		c.serveTunnel(first)
 		return
 	}
 	c.handleRequest(first)
@@ -820,8 +617,7 @@ func (c *client) checkStreamBinding(env protocol.Envelope) error {
 		return fmt.Errorf("stream is bound to session %s, got %s", bound, env.SessionID)
 	}
 	if env.SessionID != "" {
-		boundConn, existing := c.server.sessionBinding(env.SessionID)
-		if boundConn != nil && (boundConn != c.connection || existing != c.stream) {
+		if !c.server.authorizeSessionUse(env.SessionID, c.connection, c.stream) {
 			return fmt.Errorf("session %s belongs to another stream", env.SessionID)
 		}
 	}
@@ -849,7 +645,7 @@ func (c *client) execute(env protocol.Envelope) {
 		}
 	}()
 	switch env.Channel {
-	case protocol.ChannelSystem, protocol.ChannelFS, protocol.ChannelLSP, protocol.ChannelInstaller, protocol.ChannelTerminal, protocol.ChannelTask, protocol.ChannelForward:
+	case protocol.ChannelSystem, protocol.ChannelLSP, protocol.ChannelTerminal:
 		if env.Channel != protocol.ChannelSystem && !c.server.cfg.Enabled(env.Channel) {
 			c.fail(env, protocol.CodeFeatureDisabled, "feature is disabled by configuration: "+env.Channel)
 			return
@@ -861,18 +657,10 @@ func (c *client) execute(env protocol.Envelope) {
 	switch env.Channel {
 	case protocol.ChannelSystem:
 		c.handleSystem(env)
-	case protocol.ChannelFS:
-		c.handleFS(env)
 	case protocol.ChannelLSP:
 		c.handleLSP(env)
-	case protocol.ChannelInstaller:
-		c.handleInstaller(env)
 	case protocol.ChannelTerminal:
 		c.handleTerminal(env)
-	case protocol.ChannelTask:
-		c.handleTask(env)
-	case protocol.ChannelForward:
-		c.handleForward(env)
 	}
 }
 

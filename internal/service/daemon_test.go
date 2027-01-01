@@ -70,7 +70,7 @@ func TestBuildSystemdUnit(t *testing.T) {
 	unit := buildSystemdUnit("/opt/Fox Editor/foxeditor-agent", "/home/alice", "alice", "alice")
 	checks := []string{
 		"[Unit]",
-		"Description=FoxEditor Remote Agent",
+		"Description=FoxEditor Local Agent",
 		"Documentation=https://github.com/foxterm/foxeditor-agent",
 		"After=network-online.target",
 		"[Service]",

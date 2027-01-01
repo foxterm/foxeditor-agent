@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/lan"
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor-agent/internal/tlsidentity"
 )
 
-func testListener(t *testing.T, token string) (*Listener, *lan.Identity) {
+func testListener(t *testing.T, token string) (*Listener, *tlsidentity.Identity) {
 	t.Helper()
-	identity, err := lan.LoadOrCreate(t.TempDir())
+	identity, err := tlsidentity.LoadOrCreate(t.TempDir())
 	if err != nil {
 		t.Fatalf("create TLS identity: %v", err)
 	}

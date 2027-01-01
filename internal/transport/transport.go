@@ -158,7 +158,7 @@ type Listener struct {
 }
 
 // Listen starts a QUIC listener on addr. addr may use port 0 to request a
-// random port; use Addr to obtain the actual port for mDNS advertisement.
+// random port; use Addr to obtain the actual assigned port.
 func Listen(addr string, opts ServerOptions) (*Listener, error) {
 	if strings.TrimSpace(opts.Token) == "" {
 		return nil, errors.New("transport token must not be empty")
@@ -223,7 +223,7 @@ func (l *Listener) Addr() net.Addr {
 	return l.ln.Addr()
 }
 
-// ServerID returns the stable server identifier used in auth and discovery.
+// ServerID returns the stable server identifier used in auth.
 func (l *Listener) ServerID() [16]byte {
 	return l.serverID
 }

@@ -1,13 +1,11 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -18,9 +16,9 @@ import (
 	"github.com/tinylib/msgp/msgp"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/lan"
 	"github.com/foxterm/foxeditor-agent/internal/protocol"
 	"github.com/foxterm/foxeditor-agent/internal/server"
+	"github.com/foxterm/foxeditor-agent/internal/tlsidentity"
 	"github.com/foxterm/foxeditor-agent/internal/transport"
 )
 
@@ -29,15 +27,11 @@ const clientTestToken = "fxe_0123456789abcdef0123456789abcdef0123456789abcdef012
 // clientTestConfig returns a complete loopback-only test configuration.
 func clientTestConfig() *config.Config {
 	return &config.Config{
-		Host:            "127.0.0.1",
-		Port:            58920,
-		Token:           clientTestToken,
-		EnableFS:        true,
-		EnableLSP:       true,
-		EnableTerminal:  true,
-		EnableTask:      true,
-		EnableInstaller: true,
-		EnableForward:   true,
+		Host:           "127.0.0.1",
+		Port:           58920,
+		Token:          clientTestToken,
+		EnableLSP:      true,
+		EnableTerminal: true,
 	}
 }
 
@@ -56,7 +50,6 @@ func newClientTestServer(t *testing.T, configure func(*config.Config)) *testServ
 		configure(cfg)
 	}
 	cfg.Port = freeUDPPort(t)
-	cfg.LAN.Enabled = false
 	service, err := server.New(cfg, server.Options{Version: "test", LSPRoot: t.TempDir(), TLSDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
@@ -109,7 +102,7 @@ func freeTCPPort(t *testing.T) int {
 	return port
 }
 
-// freeUDPPort reserves and releases a loopback UDP port for discovery tests.
+// freeUDPPort reserves and releases a loopback UDP port for tests.
 func freeUDPPort(t testing.TB) int {
 	t.Helper()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
@@ -249,7 +242,7 @@ func requireAllFeatures(t *testing.T, features *FeatureSet) {
 	if features == nil {
 		t.Fatalf("feature set must not be nil")
 	}
-	if !features.System || !features.FS || !features.LSP || !features.Installer || !features.Terminal || !features.Task || !features.Forward {
+	if !features.System || !features.LSP || !features.Terminal {
 		t.Fatalf("all feature channels should be enabled: %+v", features)
 	}
 }
@@ -259,7 +252,7 @@ func requireAllFeatures(t *testing.T, features *FeatureSet) {
 // called after the token handshake completes.
 func startStubQUICServer(t *testing.T, serve func(*transport.Conn)) *testServer {
 	t.Helper()
-	identity, err := lan.LoadOrCreate(t.TempDir())
+	identity, err := tlsidentity.LoadOrCreate(t.TempDir())
 	if err != nil {
 		t.Fatalf("create stub TLS identity: %v", err)
 	}
@@ -304,13 +297,9 @@ func writeStubReady(conn *transport.Conn) error {
 		StartedAt:       time.Now().UTC(),
 		UptimeSeconds:   0,
 		Features: map[string]bool{
-			protocol.ChannelSystem:    true,
-			protocol.ChannelFS:        true,
-			protocol.ChannelLSP:       true,
-			protocol.ChannelInstaller: true,
-			protocol.ChannelTerminal:  true,
-			protocol.ChannelTask:      true,
-			protocol.ChannelForward:   true,
+			protocol.ChannelSystem:   true,
+			protocol.ChannelLSP:      true,
+			protocol.ChannelTerminal: true,
 		},
 	}
 	payload, err := info.MarshalMsg(nil)
@@ -347,11 +336,6 @@ func TestConnectLocalAndSystemChannel(t *testing.T) {
 	session := connectLocalForTest(t, client, port, handler)
 	if session.IsClosed() {
 		t.Fatalf("a new session must be open")
-	}
-
-	endpoint := session.Server()
-	if endpoint == nil || endpoint.Address != "127.0.0.1" || endpoint.Port != port || endpoint.Fingerprint != "" {
-		t.Fatalf("unexpected session endpoint: %+v", endpoint)
 	}
 
 	host := session.Host()
@@ -515,323 +499,8 @@ func TestConnectValidation(t *testing.T) {
 	requireProtocolError(t, err, protocol.CodeUnauthorized)
 }
 
-// TestFilesystemMethods exercises the typed filesystem API end to end.
-func TestFilesystemMethods(t *testing.T) {
-	ts := newClientTestServer(t, nil)
-	session := connectLocalForTest(t, NewClient(clientTestToken), portFromURL(t, ts.URL), newClientTestHandler())
-	workspace := t.TempDir()
-
-	list, err := session.ListFiles(workspace, "", false)
-	if err != nil {
-		t.Fatalf("ListFiles: %v", err)
-	}
-	if list.Count() != 0 || list.At(0) != nil || list.WorkspaceRoot == "" || list.Path == "" {
-		t.Fatalf("unexpected empty listing: count=%d root=%q path=%q", list.Count(), list.WorkspaceRoot, list.Path)
-	}
-
-	if err := session.Mkdir(workspace, "nested/deep"); err != nil {
-		t.Fatalf("Mkdir: %v", err)
-	}
-	list, err = session.ListFiles(workspace, "", false)
-	if err != nil {
-		t.Fatalf("ListFiles after Mkdir: %v", err)
-	}
-	if list.Count() != 1 {
-		t.Fatalf("expected one entry, got %d", list.Count())
-	}
-	entry := list.At(0)
-	if entry.Name != "nested" || !entry.IsDir || entry.RelativePath != "nested" || entry.Path != filepath.Join(list.Path, "nested") {
-		t.Fatalf("unexpected directory entry: %+v", entry)
-	}
-	if entry.ModTime == "" || entry.Mode == "" {
-		t.Fatalf("entry metadata is incomplete: %+v", entry)
-	}
-
-	write, err := session.WriteTextFile(workspace, "nested/hello.txt", "hello world")
-	if err != nil {
-		t.Fatalf("WriteTextFile: %v", err)
-	}
-	if write.Size != 11 || write.Encoding != "utf8" || !strings.HasSuffix(write.Path, filepath.Join("nested", "hello.txt")) {
-		t.Fatalf("unexpected text write result: %+v", write)
-	}
-	read, err := session.ReadFile(workspace, "nested/hello.txt", "")
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	if string(read.Content) != "hello world" || read.Encoding != "utf8" || read.Size != 11 {
-		t.Fatalf("unexpected text read result: %+v", read)
-	}
-	if read.ModTime == "" || read.Mode == "" {
-		t.Fatalf("read metadata is incomplete: %+v", read)
-	}
-
-	binaryContent := []byte{0x00, 0xff, 0x01, 0x02}
-	if _, err := session.WriteFile(workspace, "nested/data.bin", binaryContent); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	readBinary, err := session.ReadFile(workspace, "nested/data.bin", "base64")
-	if err != nil {
-		t.Fatalf("ReadFile base64: %v", err)
-	}
-	if readBinary.Encoding != "base64" || !bytes.Equal(readBinary.Content, binaryContent) {
-		t.Fatalf("binary content did not round trip: %+v", readBinary)
-	}
-	_, err = session.ReadFile(workspace, "nested/data.bin", "")
-	requireProtocolError(t, err, protocol.CodeInvalidEncoding)
-
-	list, err = session.ListFiles(workspace, "nested", false)
-	if err != nil {
-		t.Fatalf("ListFiles nested: %v", err)
-	}
-	names := make(map[string]bool)
-	for index := 0; index < list.Count(); index++ {
-		item := list.At(index)
-		if item == nil {
-			t.Fatalf("At(%d) returned nil", index)
-		}
-		names[item.Name] = true
-		if item.ModTime == "" || item.Mode == "" || item.Size < 0 {
-			t.Fatalf("incomplete nested entry: %+v", item)
-		}
-	}
-	if list.Count() != 3 {
-		t.Fatalf("expected three nested entries, got %d: %+v", list.Count(), names)
-	}
-	if !names["hello.txt"] || !names["data.bin"] || !names["deep"] {
-		t.Fatalf("nested listing is missing files: %+v", names)
-	}
-	if list.At(-1) != nil || list.At(list.Count()) != nil {
-		t.Fatalf("out-of-range ListFiles access must return nil")
-	}
-
-	if err := session.Rename(workspace, "nested/hello.txt", "nested/renamed.txt", false); err != nil {
-		t.Fatalf("Rename: %v", err)
-	}
-	_, err = session.ReadFile(workspace, "nested/hello.txt", "")
-	requireProtocolError(t, err, protocol.CodeNotFound)
-	renamed, err := session.ReadFile(workspace, "nested/renamed.txt", "")
-	if err != nil || string(renamed.Content) != "hello world" {
-		t.Fatalf("renamed file content: %+v err=%v", renamed, err)
-	}
-
-	_, err = session.ReadFile(workspace, "../outside.txt", "")
-	requireProtocolError(t, err, protocol.CodeOutsideWorkspace)
-	_, err = session.WriteTextFile(workspace, "../escape.txt", "nope")
-	requireProtocolError(t, err, protocol.CodeOutsideWorkspace)
-
-	if err := session.Delete(workspace, "nested/renamed.txt", false); err != nil {
-		t.Fatalf("Delete file: %v", err)
-	}
-	_, err = session.ReadFile(workspace, "nested/renamed.txt", "")
-	requireProtocolError(t, err, protocol.CodeNotFound)
-	requireProtocolError(t, session.Delete(workspace, "nested", false), protocol.CodeIsDirectory)
-	if err := session.Delete(workspace, "nested", true); err != nil {
-		t.Fatalf("Delete directory: %v", err)
-	}
-	list, err = session.ListFiles(workspace, ".", false)
-	if err != nil || list.Count() != 0 {
-		t.Fatalf("workspace should be empty after cleanup: count=%d err=%v", list.Count(), err)
-	}
-}
-
-// TestWatchAndUnwatch verifies watch lifecycle, change decoding and stable
-// protocol errors.
-func TestWatchAndUnwatch(t *testing.T) {
-	ts := newClientTestServer(t, nil)
-	handler := newClientTestHandler()
-	session := connectLocalForTest(t, NewClient(clientTestToken), portFromURL(t, ts.URL), handler)
-	workspace := t.TempDir()
-	if _, err := session.WriteTextFile(workspace, "seed.txt", "seed"); err != nil {
-		t.Fatalf("WriteTextFile: %v", err)
-	}
-
-	watch, err := session.Watch(workspace, ".", "watch-1")
-	if err != nil {
-		t.Fatalf("Watch: %v", err)
-	}
-	if watch.WatchID != "watch-1" || watch.WorkspaceRoot == "" || watch.Path == "" {
-		t.Fatalf("unexpected watch result: %+v", watch)
-	}
-	_, err = session.Watch(workspace, ".", "watch-1")
-	requireProtocolError(t, err, protocol.CodeWatchExists)
-
-	if _, err := session.WriteTextFile(workspace, "watched.txt", "changed"); err != nil {
-		t.Fatalf("WriteTextFile watched: %v", err)
-	}
-
-	var changed *Event
-	for changed == nil {
-		event := handler.waitEvent(t, func(event *Event) bool {
-			return event.Channel == protocol.ChannelFS
-		})
-		if event.Action != protocol.ActionChanged {
-			t.Fatalf("unexpected filesystem event: channel=%s action=%s payload=%s", event.Channel, event.Action, event.PayloadJSON)
-		}
-		if event.WatchID != "watch-1" {
-			continue
-		}
-		for index := 0; index < event.ChangeCount(); index++ {
-			change := event.ChangeAt(index)
-			if change == nil {
-				t.Fatalf("ChangeAt(%d) returned nil", index)
-			}
-			if change.RelativePath == "watched.txt" {
-				if change.Op == "" || change.Path == "" {
-					t.Fatalf("incomplete filesystem change: %+v", change)
-				}
-				changed = event
-				break
-			}
-		}
-	}
-	if !changed.OK || changed.WorkspaceRoot == "" || changed.Path == "" || changed.Time == "" {
-		t.Fatalf("unexpected changed event metadata: %+v", changed)
-	}
-	if _, err := time.Parse(time.RFC3339Nano, changed.Time); err != nil {
-		t.Fatalf("watch event time is not RFC 3339: %q (%v)", changed.Time, err)
-	}
-	if changed.ChangeAt(-1) != nil || changed.ChangeAt(changed.ChangeCount()) != nil {
-		t.Fatalf("out-of-range ChangeAt must return nil")
-	}
-
-	if err := session.Unwatch("watch-1"); err != nil {
-		t.Fatalf("Unwatch: %v", err)
-	}
-	requireProtocolError(t, session.Unwatch("watch-1"), protocol.CodeWatchNotFound)
-}
-
-// TestTaskAndTerminalStreaming verifies Base64 output decoding, exit codes,
-// environment overrides and Session calls from inside a callback.
-func TestTaskAndTerminalStreaming(t *testing.T) {
-	ts := newClientTestServer(t, nil)
-	handler := newClientTestHandler()
-	pingResults := make(chan error, 1)
-	var pingOnce atomic.Bool
-	handler.onEvent = func(event *Event) {
-		if event.Channel != protocol.ChannelTask || event.Action != protocol.ActionOutput {
-			return
-		}
-		if !pingOnce.CompareAndSwap(false, true) {
-			return
-		}
-		session := handler.session.Load()
-		if session == nil {
-			pingResults <- errors.New("the session was not published before the callback")
-			return
-		}
-		_, err := session.Ping()
-		pingResults <- err
-	}
-	session := connectLocalForTest(t, NewClient(clientTestToken), portFromURL(t, ts.URL), handler)
-	handler.session.Store(session)
-	workspace := t.TempDir()
-
-	taskEnv := &Environment{}
-	taskEnv.Set("FOXEDITOR_CLIENT_TASK", "task-env")
-	taskInfo, err := session.RunTask(&TaskOptions{
-		WorkspaceRoot: workspace,
-		SessionID:     "task-1",
-		Command:       `printf 'task-out:%s\n' "$FOXEDITOR_CLIENT_TASK"; printf 'task-err\n' >&2; exit 4`,
-		Shell:         "/bin/sh",
-		Env:           taskEnv,
-	})
-	if err != nil {
-		t.Fatalf("RunTask: %v", err)
-	}
-	if taskInfo.SessionID != "task-1" || taskInfo.Mode != "shell" || taskInfo.PID <= 0 || taskInfo.Cwd == "" || taskInfo.Command == "" {
-		t.Fatalf("unexpected task info: %+v", taskInfo)
-	}
-
-	terminalEnv := &Environment{}
-	terminalEnv.Set("FOXEDITOR_CLIENT_TERMINAL", "terminal-env")
-	terminalArgs := &StringList{}
-	terminalArgs.Add("-c")
-	terminalArgs.Add(`printf 'terminal-out:%s' "$FOXEDITOR_CLIENT_TERMINAL"; exit 6`)
-	terminalInfo, err := session.CreateTerminal(&TerminalOptions{
-		WorkspaceRoot: workspace,
-		SessionID:     "term-1",
-		Shell:         "/bin/sh",
-		Args:          terminalArgs,
-		Env:           terminalEnv,
-	})
-	if err != nil {
-		t.Fatalf("CreateTerminal: %v", err)
-	}
-	if terminalInfo.SessionID != "term-1" || terminalInfo.PID <= 0 || terminalInfo.Cwd == "" || terminalInfo.Cols <= 0 || terminalInfo.Rows <= 0 {
-		t.Fatalf("unexpected terminal info: %+v", terminalInfo)
-	}
-
-	var stdout, stderr, terminalOutput strings.Builder
-	taskExit, terminalExit := -1, -1
-	timeout := time.NewTimer(10 * time.Second)
-	defer timeout.Stop()
-	for taskExit < 0 || terminalExit < 0 {
-		select {
-		case event := <-handler.events:
-			switch {
-			case event.Channel == protocol.ChannelTask && event.SessionID == "task-1":
-				switch event.Action {
-				case protocol.ActionOutput:
-					if !event.OK {
-						t.Fatalf("task output event is not ok: %s", event.PayloadJSON)
-					}
-					if event.Stream == "stderr" {
-						stderr.Write(event.Data)
-					} else if event.Stream == "stdout" {
-						stdout.Write(event.Data)
-					} else {
-						t.Fatalf("unexpected task output stream: %q", event.Stream)
-					}
-				case protocol.ActionExit:
-					if !event.OK {
-						t.Fatalf("task exit event is not ok: %s", event.PayloadJSON)
-					}
-					taskExit = event.ExitCode
-				}
-			case event.Channel == protocol.ChannelTerminal && event.SessionID == "term-1":
-				switch event.Action {
-				case protocol.ActionOutput:
-					terminalOutput.Write(event.Data)
-				case protocol.ActionExit:
-					if !event.OK {
-						t.Fatalf("terminal exit event is not ok: %s", event.PayloadJSON)
-					}
-					terminalExit = event.ExitCode
-				}
-			}
-		case <-timeout.C:
-			t.Fatalf("timed out waiting for task and terminal exits: task=%d terminal=%d", taskExit, terminalExit)
-		}
-	}
-	if taskExit != 4 {
-		t.Fatalf("task exit code should be 4, got %d", taskExit)
-	}
-	if terminalExit != 6 {
-		t.Fatalf("terminal exit code should be 6, got %d", terminalExit)
-	}
-	if !strings.Contains(stdout.String(), "task-out:task-env") {
-		t.Fatalf("task stdout is missing expected output: %q", stdout.String())
-	}
-	if !strings.Contains(stderr.String(), "task-err") {
-		t.Fatalf("task stderr is missing expected output: %q", stderr.String())
-	}
-	if !strings.Contains(terminalOutput.String(), "terminal-out:terminal-env") {
-		t.Fatalf("terminal output is missing expected output: %q", terminalOutput.String())
-	}
-
-	select {
-	case err := <-pingResults:
-		if err != nil {
-			t.Fatalf("Ping from inside the event callback failed: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for the callback Ping result")
-	}
-}
-
-// TestTerminalAndTaskLifecycle covers listing, resizing, input, close and
-// cancel.
-func TestTerminalAndTaskLifecycle(t *testing.T) {
+// TestTerminalLifecycle covers listing, resizing, input and close.
+func TestTerminalLifecycle(t *testing.T) {
 	ts := newClientTestServer(t, nil)
 	handler := newClientTestHandler()
 	session := connectLocalForTest(t, NewClient(clientTestToken), portFromURL(t, ts.URL), handler)
@@ -852,21 +521,6 @@ func TestTerminalAndTaskLifecycle(t *testing.T) {
 		t.Fatalf("unexpected terminal session: %+v", terminalInfo)
 	}
 
-	taskArgs := &StringList{}
-	taskArgs.Add("30")
-	taskInfo, err := session.RunTask(&TaskOptions{
-		WorkspaceRoot: workspace,
-		SessionID:     "task-live",
-		Command:       "/bin/sleep",
-		Args:          taskArgs,
-	})
-	if err != nil {
-		t.Fatalf("RunTask: %v", err)
-	}
-	if taskInfo.SessionID != "task-live" || taskInfo.Mode != "direct" {
-		t.Fatalf("unexpected task info: %+v", taskInfo)
-	}
-
 	if err := session.ResizeTerminal("term-live", 120, 40); err != nil {
 		t.Fatalf("ResizeTerminal: %v", err)
 	}
@@ -885,21 +539,6 @@ func TestTerminalAndTaskLifecycle(t *testing.T) {
 		t.Fatalf("out-of-range terminal access must return nil")
 	}
 
-	tasks, err := session.ListTasks()
-	if err != nil {
-		t.Fatalf("ListTasks: %v", err)
-	}
-	if tasks.Count() != 1 {
-		t.Fatalf("expected one task, got %d", tasks.Count())
-	}
-	listedTask := tasks.At(0)
-	if listedTask.SessionID != "task-live" || listedTask.Mode != "direct" || listedTask.PID <= 0 || listedTask.Cwd == "" {
-		t.Fatalf("unexpected task listing: %+v", listedTask)
-	}
-	if tasks.At(-1) != nil || tasks.At(tasks.Count()) != nil {
-		t.Fatalf("out-of-range task access must return nil")
-	}
-
 	if err := session.SendTerminalInput("term-live", []byte("a")); err != nil {
 		t.Fatalf("SendTerminalInput: %v", err)
 	}
@@ -909,27 +548,18 @@ func TestTerminalAndTaskLifecycle(t *testing.T) {
 	if err := session.CloseTerminal("term-live"); err != nil {
 		t.Fatalf("CloseTerminal: %v", err)
 	}
-	if err := session.CancelTask("task-live"); err != nil {
-		t.Fatalf("CancelTask: %v", err)
-	}
 
-	terminalExited, taskExited := false, false
+	terminalExited := false
 	timeout := time.NewTimer(10 * time.Second)
 	defer timeout.Stop()
-	for !terminalExited || !taskExited {
+	for !terminalExited {
 		select {
 		case event := <-handler.events:
-			if event.Action != protocol.ActionExit {
-				continue
-			}
-			if event.Channel == protocol.ChannelTerminal && event.SessionID == "term-live" {
+			if event.Action == protocol.ActionExit && event.Channel == protocol.ChannelTerminal && event.SessionID == "term-live" {
 				terminalExited = true
 			}
-			if event.Channel == protocol.ChannelTask && event.SessionID == "task-live" {
-				taskExited = true
-			}
 		case <-timeout.C:
-			t.Fatalf("timed out waiting for exits: terminal=%v task=%v", terminalExited, taskExited)
+			t.Fatal("timed out waiting for terminal exit")
 		}
 	}
 
@@ -940,12 +570,90 @@ func TestTerminalAndTaskLifecycle(t *testing.T) {
 	if terminals.Count() != 0 {
 		t.Fatalf("expected no terminals after close, got %d", terminals.Count())
 	}
-	tasks, err = session.ListTasks()
-	if err != nil {
-		t.Fatalf("ListTasks after exit: %v", err)
+}
+
+// TestTerminalStreamingAndCallback verifies terminal output decoding, exit
+// codes, environment overrides and Session calls from inside a callback.
+func TestTerminalStreamingAndCallback(t *testing.T) {
+	ts := newClientTestServer(t, nil)
+	handler := newClientTestHandler()
+	pingResults := make(chan error, 1)
+	var pingOnce atomic.Bool
+	handler.onEvent = func(event *Event) {
+		if event.Channel != protocol.ChannelTerminal || event.Action != protocol.ActionOutput {
+			return
+		}
+		if !pingOnce.CompareAndSwap(false, true) {
+			return
+		}
+		session := handler.session.Load()
+		if session == nil {
+			pingResults <- errors.New("the session was not published before the callback")
+			return
+		}
+		_, err := session.Ping()
+		pingResults <- err
 	}
-	if tasks.Count() != 0 {
-		t.Fatalf("expected no tasks after cancel, got %d", tasks.Count())
+	session := connectLocalForTest(t, NewClient(clientTestToken), portFromURL(t, ts.URL), handler)
+	handler.session.Store(session)
+	workspace := t.TempDir()
+
+	terminalEnv := &Environment{}
+	terminalEnv.Set("FOXEDITOR_CLIENT_TERMINAL", "terminal-env")
+	terminalArgs := &StringList{}
+	terminalArgs.Add("-c")
+	terminalArgs.Add(`printf 'terminal-out:%s' "$FOXEDITOR_CLIENT_TERMINAL"; exit 6`)
+	terminalInfo, err := session.CreateTerminal(&TerminalOptions{
+		WorkspaceRoot: workspace,
+		SessionID:     "term-1",
+		Shell:         "/bin/sh",
+		Args:          terminalArgs,
+		Env:           terminalEnv,
+	})
+	if err != nil {
+		t.Fatalf("CreateTerminal: %v", err)
+	}
+	if terminalInfo.SessionID != "term-1" || terminalInfo.PID <= 0 || terminalInfo.Cwd == "" || terminalInfo.Cols <= 0 || terminalInfo.Rows <= 0 {
+		t.Fatalf("unexpected terminal info: %+v", terminalInfo)
+	}
+
+	var terminalOutput strings.Builder
+	terminalExit := -1
+	timeout := time.NewTimer(10 * time.Second)
+	defer timeout.Stop()
+	for terminalExit < 0 {
+		select {
+		case event := <-handler.events:
+			if event.Channel != protocol.ChannelTerminal || event.SessionID != "term-1" {
+				continue
+			}
+			switch event.Action {
+			case protocol.ActionOutput:
+				terminalOutput.Write(event.Data)
+			case protocol.ActionExit:
+				if !event.OK {
+					t.Fatalf("terminal exit event is not ok: %s", event.PayloadJSON)
+				}
+				terminalExit = event.ExitCode
+			}
+		case <-timeout.C:
+			t.Fatalf("timed out waiting for terminal exit: %d", terminalExit)
+		}
+	}
+	if terminalExit != 6 {
+		t.Fatalf("terminal exit code should be 6, got %d", terminalExit)
+	}
+	if !strings.Contains(terminalOutput.String(), "terminal-out:terminal-env") {
+		t.Fatalf("terminal output is missing expected output: %q", terminalOutput.String())
+	}
+
+	select {
+	case err := <-pingResults:
+		if err != nil {
+			t.Fatalf("Ping from inside the event callback failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for the callback Ping result")
 	}
 }
 
@@ -1083,9 +791,9 @@ func TestRequestTimeout(t *testing.T) {
 	handler := newClientTestHandler()
 	client := NewClient(clientTestToken)
 	client.SetConnectTimeoutMilliseconds(5000)
-	session, err := client.ConnectEndpoint("127.0.0.1", portFromURL(t, ts.URL), "", handler)
+	session, err := client.ConnectLocal(portFromURL(t, ts.URL), handler)
 	if err != nil {
-		t.Fatalf("ConnectEndpoint: %v", err)
+		t.Fatalf("ConnectLocal: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = session.Close()
@@ -1114,15 +822,8 @@ func TestUnexpectedCloseDeliversQueuedEventsThenOnClosed(t *testing.T) {
 		}
 		_ = writeStubEvent(conn, protocol.ChannelTerminal, protocol.ActionOutput, "term-1",
 			&protocol.TerminalOutputEvent{OK: true, Data: []byte("hello"), Encoding: "binary"})
-		_ = writeStubEvent(conn, protocol.ChannelFS, protocol.ActionChanged, "watch-1",
-			&protocol.FSChangedEvent{
-				OK:            true,
-				WatchID:       "watch-1",
-				WorkspaceRoot: "/tmp",
-				Path:          "/tmp",
-				Changes:       []protocol.FSChange{{Path: "/tmp/a", RelativePath: "a", Op: "create|write"}},
-				Time:          time.Now().UTC(),
-			})
+		_ = writeStubEvent(conn, protocol.ChannelLSP, protocol.ActionStderr, "lsp-1",
+			&protocol.LSPStderrEvent{OK: true, Text: "build failed"})
 		time.Sleep(25 * time.Millisecond)
 		_ = conn.CloseWithError(0, "stub shutdown")
 		time.Sleep(25 * time.Millisecond)
@@ -1130,9 +831,9 @@ func TestUnexpectedCloseDeliversQueuedEventsThenOnClosed(t *testing.T) {
 	handler := newClientTestHandler()
 	client := NewClient(clientTestToken)
 	client.SetConnectTimeoutMilliseconds(5000)
-	session, err := client.ConnectEndpoint("127.0.0.1", portFromURL(t, ts.URL), "", handler)
+	session, err := client.ConnectLocal(portFromURL(t, ts.URL), handler)
 	if err != nil {
-		t.Fatalf("ConnectEndpoint: %v", err)
+		t.Fatalf("ConnectLocal: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = session.Close()
@@ -1148,18 +849,11 @@ func TestUnexpectedCloseDeliversQueuedEventsThenOnClosed(t *testing.T) {
 		t.Fatalf("terminal event data was not Base64-decoded: %q", output.Data)
 	}
 
-	changed := handler.waitEvent(t, func(event *Event) bool {
-		return event.Channel == protocol.ChannelFS
+	stderr := handler.waitEvent(t, func(event *Event) bool {
+		return event.Channel == protocol.ChannelLSP
 	})
-	if changed.Action != protocol.ActionChanged || changed.WatchID != "watch-1" || changed.ChangeCount() != 1 {
-		t.Fatalf("unexpected filesystem event: %+v", changed)
-	}
-	change := changed.ChangeAt(0)
-	if change.Path != "/tmp/a" || change.RelativePath != "a" || change.Op != "create|write" {
-		t.Fatalf("unexpected filesystem change: %+v", change)
-	}
-	if changed.ChangeAt(1) != nil {
-		t.Fatalf("out-of-range ChangeAt must return nil")
+	if stderr.Action != protocol.ActionStderr || stderr.SessionID != "lsp-1" || stderr.Text != "build failed" {
+		t.Fatalf("unexpected LSP stderr event: %+v", stderr)
 	}
 
 	reason := handler.waitClosed(t)
@@ -1217,9 +911,9 @@ func TestCloseFromEventHandler(t *testing.T) {
 
 	client := NewClient(clientTestToken)
 	client.SetConnectTimeoutMilliseconds(5000)
-	session, err := client.ConnectEndpoint("127.0.0.1", portFromURL(t, ts.URL), "", handler)
+	session, err := client.ConnectLocal(portFromURL(t, ts.URL), handler)
 	if err != nil {
-		t.Fatalf("ConnectEndpoint: %v", err)
+		t.Fatalf("ConnectLocal: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = session.Close()

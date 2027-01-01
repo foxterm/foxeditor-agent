@@ -43,9 +43,11 @@ type wireEnvelope struct {
 }
 
 type dispatchItem struct {
-	event  *Event
-	closed bool
-	reason string
+	event      *Event
+	closed     bool
+	reason     string
+	bytes      int64
+	highVolume bool
 }
 
 var errTransportLost = errors.New("connection lost")
@@ -56,33 +58,120 @@ const (
 	eventQueueCompactThreshold = 1024
 	// eventQueueIdleCapacity bounds the backing array retained by an empty queue.
 	eventQueueIdleCapacity = 1024
+	// defaultEventQueueMaxItems and defaultEventQueueMaxBytes bound the SDK
+	// event queue. High-volume output can be dropped with gap accounting; the
+	// default leaves room for a burst of control/LSP events.
+	defaultEventQueueMaxItems = 4096
+	defaultEventQueueMaxBytes = int64(16 << 20)
+	// maxPendingEventGapKeys bounds the bookkeeping for session/channel pairs
+	// whose next event has not arrived yet.
+	maxPendingEventGapKeys = 256
 )
 
-// eventQueue is an unbounded, ordered queue of events and close notifications.
-// It lets stream readers proceed even when the application handler is slow,
-// preventing a callback that calls a synchronous Session method from
-// deadlocking the response reader.
+type eventGapKey struct {
+	sessionID string
+	channel   string
+}
+
+type eventGapCounts struct {
+	events int
+	bytes  int64
+}
+
+// eventQueue is a bounded, ordered queue of events and close notifications.
+//
+// Stream readers never block on this queue. A slow handler can therefore
+// never stall a response reader, even when the handler calls a synchronous
+// Session method from inside a callback. Memory is bounded by both item count
+// and payload bytes.
+//
+// When the queue is full, terminal output and LSP stderr are
+// dropped first and their counts are attached to the next event for the same
+// session/channel. Control events evict queued high-volume events before they
+// are dropped. In the pathological case where the queue is full of control
+// events, the oldest queued event is evicted to make room (and its loss is
+// carried the same way). Close notifications bypass the limits and remain
+// ordered after already-queued events.
 type eventQueue struct {
-	mu      sync.Mutex
-	cond    *sync.Cond
-	items   []dispatchItem
-	head    int
-	stopped bool
+	mu              sync.Mutex
+	cond            *sync.Cond
+	items           []dispatchItem
+	head            int
+	stopped         bool
+	bytes           int64
+	highVolumeItems int
+	highVolumeBytes int64
+	maxItems        int
+	maxBytes        int64
+	gaps            map[eventGapKey]eventGapCounts
 }
 
 func newEventQueue() *eventQueue {
-	q := &eventQueue{}
+	q := &eventQueue{
+		maxItems: defaultEventQueueMaxItems,
+		maxBytes: defaultEventQueueMaxBytes,
+	}
 	q.cond = sync.NewCond(&q.mu)
 	return q
 }
 
 func (q *eventQueue) push(item dispatchItem) {
 	q.mu.Lock()
-	if !q.stopped {
+	defer q.mu.Unlock()
+	if q.stopped {
+		return
+	}
+	if item.closed {
+		// A close notification is tiny and must be delivered after queued
+		// events. It bypasses the normal limits by exactly one item.
+		item.bytes = 0
+		item.highVolume = false
 		q.items = append(q.items, item)
 		q.cond.Signal()
+		return
 	}
-	q.mu.Unlock()
+	if item.event == nil {
+		return
+	}
+	event := item.event
+	size := eventMemoryBytes(event)
+	highVolume := isHighVolumeEvent(event)
+	if size > q.maxBytes {
+		q.recordDropLocked(event, size)
+		return
+	}
+	if q.countLocked() >= q.maxItems || q.bytes+size > q.maxBytes {
+		if highVolume {
+			q.recordDropLocked(event, size)
+			return
+		}
+		for (q.countLocked() >= q.maxItems || q.bytes+size > q.maxBytes) &&
+			q.highVolumeItems > 0 {
+			if !q.evictOldestHighVolumeLocked() {
+				break
+			}
+		}
+		for (q.countLocked() >= q.maxItems || q.bytes+size > q.maxBytes) &&
+			q.countLocked() > 0 {
+			if !q.evictOldestAnyLocked() {
+				break
+			}
+		}
+		if q.countLocked() >= q.maxItems || q.bytes+size > q.maxBytes {
+			q.recordDropLocked(event, size)
+			return
+		}
+	}
+	q.attachPendingGapLocked(event)
+	item.bytes = size
+	item.highVolume = highVolume
+	q.items = append(q.items, item)
+	q.bytes += size
+	if highVolume {
+		q.highVolumeItems++
+		q.highVolumeBytes += size
+	}
+	q.cond.Signal()
 }
 
 func (q *eventQueue) finish() {
@@ -97,6 +186,10 @@ func (q *eventQueue) stop() {
 	q.items = nil
 	q.head = 0
 	q.stopped = true
+	q.bytes = 0
+	q.highVolumeItems = 0
+	q.highVolumeBytes = 0
+	q.gaps = nil
 	q.cond.Broadcast()
 	q.mu.Unlock()
 }
@@ -111,6 +204,11 @@ func (q *eventQueue) pop() (dispatchItem, bool) {
 		return dispatchItem{}, false
 	}
 	item := q.items[q.head]
+	q.bytes -= item.bytes
+	if item.highVolume {
+		q.highVolumeItems--
+		q.highVolumeBytes -= item.bytes
+	}
 	q.items[q.head] = dispatchItem{}
 	q.head++
 	switch {
@@ -130,6 +228,139 @@ func (q *eventQueue) pop() (dispatchItem, bool) {
 		q.head = 0
 	}
 	return item, true
+}
+
+func (q *eventQueue) countLocked() int {
+	return len(q.items) - q.head
+}
+
+func (q *eventQueue) evictOldestHighVolumeLocked() bool {
+	for index := q.head; index < len(q.items); index++ {
+		if q.items[index].highVolume {
+			q.dropQueuedEventLocked(index)
+			return true
+		}
+	}
+	return false
+}
+
+func (q *eventQueue) evictOldestAnyLocked() bool {
+	if q.countLocked() == 0 {
+		return false
+	}
+	q.dropQueuedEventLocked(q.head)
+	return true
+}
+
+// dropQueuedEventLocked removes one event and transfers its own gap (plus any
+// gaps already attached to it) to the next queued event of the same
+// session/channel, or to the pending map when no such event is queued.
+func (q *eventQueue) dropQueuedEventLocked(index int) {
+	item := q.items[index]
+	gap := eventGapCounts{events: 1, bytes: item.bytes}
+	key := eventGapKey{}
+	if item.event != nil {
+		key = eventGapKey{sessionID: item.event.SessionID, channel: item.event.Channel}
+		gap.events += item.event.DroppedEvents
+		gap.bytes += item.event.DroppedBytes
+	}
+	q.bytes -= item.bytes
+	if item.highVolume {
+		q.highVolumeItems--
+		q.highVolumeBytes -= item.bytes
+	}
+	copy(q.items[index:], q.items[index+1:])
+	q.items[len(q.items)-1] = dispatchItem{}
+	q.items = q.items[:len(q.items)-1]
+	if q.head == len(q.items) {
+		q.items = q.items[:0]
+		q.head = 0
+		if cap(q.items) > eventQueueIdleCapacity {
+			q.items = nil
+		}
+	}
+	if item.event == nil {
+		return
+	}
+	for next := index; next < len(q.items); next++ {
+		if q.items[next].event == nil {
+			continue
+		}
+		candidate := q.items[next].event
+		if candidate.SessionID == key.sessionID && candidate.Channel == key.channel {
+			candidate.DroppedEvents += gap.events
+			candidate.DroppedBytes += gap.bytes
+			return
+		}
+	}
+	q.addPendingGapLocked(key, gap)
+}
+
+func (q *eventQueue) recordDropLocked(event *Event, size int64) {
+	q.addPendingGapLocked(
+		eventGapKey{sessionID: event.SessionID, channel: event.Channel},
+		eventGapCounts{events: 1, bytes: size},
+	)
+}
+
+func (q *eventQueue) addPendingGapLocked(key eventGapKey, delta eventGapCounts) {
+	if q.gaps == nil {
+		q.gaps = make(map[eventGapKey]eventGapCounts)
+	}
+	if existing, ok := q.gaps[key]; ok {
+		existing.events += delta.events
+		existing.bytes += delta.bytes
+		q.gaps[key] = existing
+		return
+	}
+	if len(q.gaps) >= maxPendingEventGapKeys {
+		for old := range q.gaps {
+			delete(q.gaps, old)
+			break
+		}
+	}
+	q.gaps[key] = delta
+}
+
+func (q *eventQueue) attachPendingGapLocked(event *Event) {
+	if len(q.gaps) == 0 {
+		return
+	}
+	key := eventGapKey{sessionID: event.SessionID, channel: event.Channel}
+	gap, ok := q.gaps[key]
+	if !ok {
+		return
+	}
+	event.DroppedEvents += gap.events
+	event.DroppedBytes += gap.bytes
+	delete(q.gaps, key)
+}
+
+func isHighVolumeEvent(event *Event) bool {
+	if event == nil {
+		return false
+	}
+	switch event.Channel {
+	case protocol.ChannelTerminal:
+		return event.Action == protocol.ActionOutput
+	case protocol.ChannelLSP:
+		return event.Action == protocol.ActionStderr
+	default:
+		return false
+	}
+}
+
+func eventMemoryBytes(event *Event) int64 {
+	if event == nil {
+		return 0
+	}
+	size := int64(256 +
+		len(event.Data) + len(event.Text) + len(event.PayloadJSON) +
+		len(event.ErrorMessage) + len(event.Status) + len(event.WorkspaceRoot) +
+		len(event.SessionID) + len(event.Language) +
+		len(event.Action) + len(event.Channel) + len(event.ErrorCode) +
+		len(event.Signal))
+	return size
 }
 
 // sessionConnection is one transport incarnation of a logical Session. A
@@ -159,12 +390,12 @@ func (c *sessionConnection) markLost() {
 
 // Session is an authenticated QUIC connection to one agent.
 //
-// A Session is created by Client.Connect and remains the same logical handle
-// across automatic transport reconnects; terminal, LSP, task, watch and
-// installer sessions are reattached and buffered events are replayed. Call
-// Close when the session is no longer needed. Server-initiated events are
-// delivered to the EventHandler supplied to Connect; the initial system/ready
-// event is consumed by Connect and exposed through Host.
+// A Session is created by Client.ConnectLocal and remains the same logical
+// handle across automatic transport reconnects; terminal, LSP and LSP install
+// sessions are reattached and buffered events are replayed. Call Close when the
+// session is no longer needed. Server-initiated events are delivered to the
+// EventHandler supplied to ConnectLocal; the initial system/ready event is
+// consumed by ConnectLocal and exposed through Host.
 //
 // Methods are safe for concurrent calls. Callbacks run on a separate goroutine
 // and are serialized in arrival order.
@@ -175,8 +406,6 @@ type Session struct {
 	connectTimeout time.Duration
 	reconnectMu    sync.Mutex
 	reconnecting   bool
-
-	endpoint Server
 
 	seqMu    sync.Mutex
 	lastSeq  map[string]uint64
@@ -192,9 +421,6 @@ type Session struct {
 
 	streamsMu      sync.Mutex
 	sessionStreams map[string]*transport.Stream
-
-	forwardMu sync.Mutex
-	forwards  map[*Forward]struct{}
 
 	done      chan struct{}
 	doneOnce  sync.Once
@@ -213,13 +439,11 @@ type Session struct {
 	dispatcherOnce sync.Once
 }
 
-func newSession(qconn *transport.Conn, endpoint Server, handler EventHandler) *Session {
+func newSession(qconn *transport.Conn, handler EventHandler) *Session {
 	session := &Session{
-		endpoint:       endpoint,
 		handler:        handler,
 		pending:        make(map[string]chan wireEnvelope),
 		sessionStreams: make(map[string]*transport.Stream),
-		forwards:       make(map[*Forward]struct{}),
 		done:           make(chan struct{}),
 		queue:          newEventQueue(),
 		lastSeq:        make(map[string]uint64),
@@ -382,7 +606,6 @@ func (s *Session) handleTransportLoss(state *sessionConnection, err error) {
 	state.markLost()
 	_ = state.qconn.Close()
 	s.connected.Store(false)
-	s.closeForwards()
 	s.startReconnect()
 }
 
@@ -574,7 +797,6 @@ func (s *Session) Close() error {
 		state.markLost()
 		_ = state.qconn.Close()
 	}
-	s.closeForwards()
 	if s.queue != nil {
 		s.queue.stop()
 	}
@@ -618,15 +840,6 @@ func (s *Session) requestTimeout() time.Duration {
 		return 0
 	}
 	return time.Duration(ms) * time.Millisecond
-}
-
-// Server returns a copy of the endpoint used by this session.
-func (s *Session) Server() *Server {
-	if s == nil || s.endpoint.Address == "" {
-		return nil
-	}
-	copied := s.endpoint
-	return &copied
 }
 
 // Host returns the host information received in the initial system/ready
@@ -834,18 +1047,9 @@ func isSessionCreation(channel, action string) bool {
 		}
 	case protocol.ChannelLSP:
 		switch action {
-		case "start", "open", "spawn":
+		case "start", "open", "spawn", "install":
 			return true
 		}
-	case protocol.ChannelTask:
-		switch action {
-		case "run", "start", "exec":
-			return true
-		}
-	case protocol.ChannelFS:
-		return action == "watch"
-	case protocol.ChannelInstaller:
-		return action == "install"
 	}
 	return false
 }
@@ -958,7 +1162,7 @@ func (s *Session) cleanupFailedRequest(stream *transport.Stream, sessionID strin
 }
 
 // prepareControlReady reads the initial system/ready event from the control
-// stream and records the host information. It is called by Client.Connect.
+// stream and records the host information. It is called by Client.ConnectLocal.
 func (s *Session) prepareControlReady(control *transport.Stream, timeout time.Duration) error {
 	if s == nil || control == nil {
 		return errors.New("session has no control stream")

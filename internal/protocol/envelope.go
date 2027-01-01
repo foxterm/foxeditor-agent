@@ -19,20 +19,15 @@ import (
 // Protocol version. Increment this value on breaking changes and update the README in sync.
 const ProtocolVersion = "1.0"
 
-// Fixed names of the six core channels.
+// Fixed names of the three local channels.
 const (
-	ChannelSystem    = "system"
-	ChannelFS        = "fs"
-	ChannelLSP       = "lsp"
-	ChannelInstaller = "installer"
-	ChannelTerminal  = "terminal"
-	ChannelTask      = "task"
-	ChannelForward   = "forward"
+	ChannelSystem   = "system"
+	ChannelLSP      = "lsp"
+	ChannelTerminal = "terminal"
 )
 
 // Common action names pushed by the server.
 const (
-	ActionChanged  = "changed"
 	ActionProgress = "progress"
 	ActionOutput   = "output"
 	ActionExit     = "exit"
@@ -50,11 +45,11 @@ type Envelope struct {
 	Channel string
 	// Action is the action name within the channel.
 	Action string
-	// SessionID correlates LSP processes, terminals, tasks, and file-watching sessions.
+	// SessionID correlates LSP processes, terminals, and LSP install sessions.
 	SessionID string
 	// Language is the language identifier used when installing and launching LSP servers.
 	Language string
-	// WorkspaceRoot is the scope root for filesystem operations and the default working directory for LSP and tasks.
+	// WorkspaceRoot is the default working directory for LSP and terminal sessions.
 	WorkspaceRoot string
 	// PayloadFormat identifies how Payload is encoded.
 	PayloadFormat uint8

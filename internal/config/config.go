@@ -34,11 +34,6 @@ const (
 	DefaultHost = "127.0.0.1"
 	// DefaultPort is the port the FoxEditor client connects to by default.
 	DefaultPort = 58920
-	// DefaultLANHost is the default bind address for the TLS LAN listener.
-	DefaultLANHost = "0.0.0.0"
-	// DefaultLANPort is the default port for the LAN QUIC listener. Zero asks
-	// the kernel for a random port; the actual port is published via mDNS.
-	DefaultLANPort = 0
 )
 
 // LSPConfig describes a user override for the language server launch configuration of a language.
@@ -50,38 +45,17 @@ type LSPConfig struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
-// LANConfig describes the QUIC LAN listener settings.
-type LANConfig struct {
-	Enabled bool   `json:"enabled"`
-	Host    string `json:"host"`
-	Port    int    `json:"port"`
-}
-
-// MDNSConfig controls mDNS/DNS-SD advertisement of the LAN QUIC endpoint.
-type MDNSConfig struct {
-	Enabled bool `json:"enabled"`
-}
-
 // Config is the full on-disk configuration. Feature flags are at the top level and the JSON field names match the specification.
 type Config struct {
-	Host            string     `json:"host"`
-	Port            int        `json:"port"`
-	LAN             LANConfig  `json:"lan"`
-	MDNS            MDNSConfig `json:"mdns"`
-	Token           string     `json:"token"`
-	EnableFS        bool       `json:"enable_fs"`
-	EnableLSP       bool       `json:"enable_lsp"`
-	EnableTerminal  bool       `json:"enable_terminal"`
-	EnableTask      bool       `json:"enable_task"`
-	EnableInstaller bool       `json:"enable_installer"`
-	EnableForward   bool       `json:"enable_forward"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Token          string `json:"token"`
+	EnableLSP      bool   `json:"enable_lsp"`
+	EnableTerminal bool   `json:"enable_terminal"`
 	// SessionResumeSeconds is how long a detached logical session (terminal,
-	// LSP, task or watch) is kept alive for reattachment. Zero uses the default.
-	SessionResumeSeconds int `json:"session_resume_seconds"`
-	// ForwardAllowHosts lists additional hosts reachable through the forward
-	// channel. Loopback targets are always allowed; "*" allows any host.
-	ForwardAllowHosts []string             `json:"forward_allow_hosts,omitempty"`
-	LSP               map[string]LSPConfig `json:"lsp,omitempty"`
+	// LSP or LSP install) is kept alive for reattachment. Zero uses the default.
+	SessionResumeSeconds int                  `json:"session_resume_seconds"`
+	LSP                  map[string]LSPConfig `json:"lsp,omitempty"`
 }
 
 // defaultConfig returns the defaults other than the token. The caller decides whether
@@ -89,20 +63,10 @@ type Config struct {
 // a cryptographic random read.
 func defaultConfig() Config {
 	return Config{
-		Host: DefaultHost,
-		Port: DefaultPort,
-		LAN: LANConfig{
-			Enabled: true,
-			Host:    DefaultLANHost,
-			Port:    DefaultLANPort,
-		},
-		MDNS:                 MDNSConfig{Enabled: true},
-		EnableFS:             true,
+		Host:                 DefaultHost,
+		Port:                 DefaultPort,
 		EnableLSP:            true,
 		EnableTerminal:       true,
-		EnableTask:           true,
-		EnableInstaller:      true,
-		EnableForward:        true,
 		SessionResumeSeconds: 300,
 	}
 }
@@ -149,11 +113,6 @@ func (c *Config) Normalize() {
 	if c.Port == 0 {
 		c.Port = DefaultPort
 	}
-	c.LAN.Host = strings.TrimSpace(c.LAN.Host)
-	if c.LAN.Host == "" {
-		c.LAN.Host = DefaultLANHost
-	}
-	// LAN.Port == 0 intentionally means "random port"; do not replace it.
 }
 
 // Validate checks whether the configuration is safe to run. Token only needs to be
@@ -166,27 +125,13 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("invalid host: %q", c.Host)
 	}
 	if !isLoopbackHost(c.Host) {
-		return fmt.Errorf("host must be a loopback address: %q (use lan for TLS LAN access)", c.Host)
+		return fmt.Errorf("host must be a loopback address: %q", c.Host)
 	}
 	if c.Port < 1 || c.Port > 65535 {
 		return fmt.Errorf("port must be between 1 and 65535, got %d", c.Port)
 	}
 	if c.SessionResumeSeconds < 0 {
 		return errors.New("session_resume_seconds must not be negative")
-	}
-	if c.LAN.Enabled {
-		if c.LAN.Host == "" {
-			return errors.New("lan.host must not be empty")
-		}
-		if strings.ContainsAny(c.LAN.Host, " \t\r\n/") || strings.Contains(c.LAN.Host, "://") {
-			return fmt.Errorf("invalid lan host: %q", c.LAN.Host)
-		}
-		if c.LAN.Port < 0 || c.LAN.Port > 65535 {
-			return fmt.Errorf("lan.port must be between 0 and 65535, got %d", c.LAN.Port)
-		}
-		if c.LAN.Port != 0 && c.LAN.Port == c.Port {
-			return fmt.Errorf("lan.port must differ from port (%d)", c.Port)
-		}
 	}
 	if c.Token == "" {
 		return errors.New("token must not be empty")
@@ -212,18 +157,10 @@ func (c *Config) Enabled(channel string) bool {
 	switch channel {
 	case protocol.ChannelSystem:
 		return true
-	case protocol.ChannelFS:
-		return c.EnableFS
 	case protocol.ChannelLSP:
 		return c.EnableLSP
 	case protocol.ChannelTerminal:
 		return c.EnableTerminal
-	case protocol.ChannelTask:
-		return c.EnableTask
-	case protocol.ChannelInstaller:
-		return c.EnableInstaller
-	case protocol.ChannelForward:
-		return c.EnableForward
 	default:
 		return false
 	}
@@ -232,34 +169,10 @@ func (c *Config) Enabled(channel string) bool {
 // Features returns the feature-flag map for protocol output.
 func (c *Config) Features() map[string]bool {
 	return map[string]bool{
-		protocol.ChannelSystem:    true,
-		protocol.ChannelFS:        c.EnableFS,
-		protocol.ChannelLSP:       c.EnableLSP,
-		protocol.ChannelTerminal:  c.EnableTerminal,
-		protocol.ChannelTask:      c.EnableTask,
-		protocol.ChannelInstaller: c.EnableInstaller,
-		protocol.ChannelForward:   c.EnableForward,
+		protocol.ChannelSystem:   true,
+		protocol.ChannelLSP:      c.EnableLSP,
+		protocol.ChannelTerminal: c.EnableTerminal,
 	}
-}
-
-// ForwardHostAllowed reports whether the forward channel may dial host.
-// Loopback targets are always allowed; additional hosts come from
-// forward_allow_hosts. An entry of "*" allows any host.
-func (c *Config) ForwardHostAllowed(host string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(host))
-	if normalized == "" {
-		return false
-	}
-	if normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1" {
-		return true
-	}
-	for _, allowed := range c.ForwardAllowHosts {
-		allowed = strings.ToLower(strings.TrimSpace(allowed))
-		if allowed == "*" || allowed == normalized {
-			return true
-		}
-	}
-	return false
 }
 
 // Dir returns the config directory. FOXEDITOR_HOME takes precedence; otherwise $HOME/.foxeditor is used.
@@ -342,7 +255,7 @@ func (s *Store) Path() string { return s.path }
 // LSPRoot returns the root directory for managed language servers (<config dir>/lsp).
 func (s *Store) LSPRoot() string { return filepath.Join(s.dir, "lsp") }
 
-// TLSDir returns the directory holding the LAN TLS certificate and key.
+// TLSDir returns the directory holding the local QUIC TLS certificate and key.
 func (s *Store) TLSDir() string { return filepath.Join(s.dir, "tls") }
 
 // Load reads the config; if the file does not exist it creates a new config with a random token.

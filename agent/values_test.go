@@ -1,9 +1,6 @@
 package agent
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"strings"
 	"testing"
 	"time"
 )
@@ -91,7 +88,7 @@ func TestEnvironment(t *testing.T) {
 	}
 }
 
-// TestClientDefaultsAndValidation verifies timeout defaults and endpoint
+// TestClientDefaultsAndValidation verifies timeout defaults and local connect
 // validation that happens before any network I/O.
 func TestClientDefaultsAndValidation(t *testing.T) {
 	client := NewClient("  fxe_token  ")
@@ -116,100 +113,13 @@ func TestClientDefaultsAndValidation(t *testing.T) {
 
 	var nilClient *Client
 	nilClient.SetConnectTimeoutMilliseconds(100)
-	if _, err := nilClient.DiscoverServers(0, 100); err == nil {
-		t.Fatalf("nil client discovery should fail")
-	}
 	if _, err := nilClient.ConnectLocal(0, nil); err == nil {
 		t.Fatalf("nil client connect should fail")
 	}
-
-	if _, err := client.ConnectLocal(0, nil); err == nil {
+	if _, err := NewClient("").ConnectLocal(0, nil); err == nil {
 		t.Fatalf("connect with an empty token should fail before dialing")
 	}
-	if _, err := client.ConnectEndpoint("192.0.2.10", 58921, "abc", nil); err == nil ||
-		!strings.Contains(err.Error(), "64-character") {
-		t.Fatalf("an invalid fingerprint should fail, got %v", err)
-	}
-	if _, err := client.ConnectEndpoint("127.0.0.1", 0, "", nil); err == nil ||
-		!strings.Contains(err.Error(), "port must be between") {
-		t.Fatalf("port zero should fail, got %v", err)
-	}
-	if _, err := client.Connect(nil, nil); err == nil {
-		t.Fatalf("nil server should fail")
-	}
-	if _, err := client.ConnectEndpoint("", 58920, "", nil); err == nil {
-		t.Fatalf("empty host should fail")
-	}
-}
-
-// TestHostAndFingerprintNormalization verifies address and fingerprint parsing.
-func TestHostAndFingerprintNormalization(t *testing.T) {
-	if normalizeHost(" [::1] ") != "::1" {
-		t.Fatalf("IPv6 brackets should be stripped")
-	}
-	if normalizeHost(" 127.0.0.1 ") != "127.0.0.1" {
-		t.Fatalf("whitespace should be trimmed")
-	}
-	for _, host := range []string{"127.0.0.1", "::1", "localhost", "LOCALHOST"} {
-		if !isLoopbackHost(host) {
-			t.Fatalf("%q should be treated as loopback", host)
-		}
-	}
-	for _, host := range []string{"192.168.1.10", "example.com", "10.0.0.1", ""} {
-		if isLoopbackHost(host) {
-			t.Fatalf("%q should not be treated as loopback", host)
-		}
-	}
-
-	var expected [sha256.Size]byte
-	for index := range expected {
-		expected[index] = byte(index)
-	}
-	hexFingerprint := hex.EncodeToString(expected[:])
-	formatted := strings.ToUpper(hexFingerprint[:2] + ":" + hexFingerprint[2:4] + " : " + hexFingerprint[4:])
-	normalized, decoded, err := normalizeFingerprint(formatted)
-	if err != nil {
-		t.Fatalf("normalizeFingerprint: %v", err)
-	}
-	if normalized != hexFingerprint || decoded != expected {
-		t.Fatalf("unexpected normalized fingerprint: %q", normalized)
-	}
-	if _, _, err := normalizeFingerprint(strings.Repeat("z", 64)); err == nil {
-		t.Fatalf("non-hex characters should be rejected")
-	}
-	if _, _, err := normalizeFingerprint("abc"); err == nil {
-		t.Fatalf("short fingerprints should be rejected")
-	}
-}
-
-// TestCollectionAccessors verifies defensive copies from result lists.
-func TestCollectionAccessors(t *testing.T) {
-	list := &ServerList{items: []Server{{Address: "127.0.0.1", Port: 58920}}}
-	item := list.At(0)
-	if item == nil || item.Port != 58920 {
-		t.Fatalf("unexpected server item: %+v", item)
-	}
-	item.Port = 1
-	if list.At(0).Port != 58920 {
-		t.Fatalf("At must return a copy")
-	}
-	if list.At(-1) != nil || list.At(1) != nil {
-		t.Fatalf("out-of-range At must return nil")
-	}
-
-	event := &Event{changes: []FSChange{{Path: "/tmp/a", RelativePath: "a", Op: "create"}}}
-	if event.ChangeCount() != 1 || event.ChangeAt(0).RelativePath != "a" {
-		t.Fatalf("unexpected event changes")
-	}
-	event.ChangeAt(0).Op = "mutated"
-	if event.ChangeAt(0).Op != "create" {
-		t.Fatalf("ChangeAt must return a copy")
-	}
-	if event.ChangeAt(-1) != nil || event.ChangeAt(1) != nil {
-		t.Fatalf("out-of-range ChangeAt must return nil")
-	}
-	var nilEvent *Event
-	if nilEvent.ChangeCount() != 0 || nilEvent.ChangeAt(0) != nil {
-		t.Fatalf("nil event accessors must be safe")
+	if _, err := client.ConnectLocal(70000, nil); err == nil {
+		t.Fatalf("out-of-range port should fail before dialing")
 	}
 }

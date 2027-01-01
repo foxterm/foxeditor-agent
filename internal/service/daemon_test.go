@@ -121,7 +121,11 @@ func TestStableExecutablePathMapsHomebrewCellar(t *testing.T) {
 	if err := os.Symlink(versionDir, filepath.Join(optDir, "foxeditor-agent")); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
-	want := filepath.Join(optDir, "foxeditor-agent", "bin", "foxeditor-agent")
+	resolvedPrefix, err := filepath.EvalSymlinks(prefix)
+	if err != nil {
+		t.Fatalf("EvalSymlinks prefix: %v", err)
+	}
+	want := filepath.Join(resolvedPrefix, "opt", "foxeditor-agent", "bin", "foxeditor-agent")
 	if got := StableExecutablePath(binary); got != want {
 		t.Fatalf("StableExecutablePath = %q, want %q", got, want)
 	}
@@ -135,8 +139,12 @@ func TestStableExecutablePathKeepsNonHomebrewPath(t *testing.T) {
 	if err := os.WriteFile(binary, []byte("test"), 0o755); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if got := StableExecutablePath(binary); got != binary {
-		t.Fatalf("StableExecutablePath = %q, want %q", got, binary)
+	want, err := filepath.EvalSymlinks(binary)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	if got := StableExecutablePath(binary); got != want {
+		t.Fatalf("StableExecutablePath = %q, want %q", got, want)
 	}
 }
 

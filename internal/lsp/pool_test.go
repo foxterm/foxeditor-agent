@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,6 +43,55 @@ func TestReadLSPFrame(t *testing.T) {
 	}
 	if _, err := readLSPFrame(reader); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected EOF after the final frame, got %v", err)
+	}
+}
+
+// TestEnqueueDropsCancelledQueuedRequest verifies latest-wins at the outbound
+// queue: a cancellation removes a request that has not been written yet.
+func TestEnqueueDropsCancelledQueuedRequest(t *testing.T) {
+	session := &Session{}
+	session.outCond = sync.NewCond(&session.outMu)
+	request := []byte(`{"jsonrpc":"2.0","id":7,"method":"textDocument/inlayHint","params":{}}`)
+	if err := session.enqueueMessage(request); err != nil {
+		t.Fatalf("enqueue request: %v", err)
+	}
+	cancel := []byte(`{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":7}}`)
+	if err := session.enqueueMessage(cancel); err != nil {
+		t.Fatalf("enqueue cancel: %v", err)
+	}
+
+	session.outMu.Lock()
+	defer session.outMu.Unlock()
+	if len(session.outNormal) != 0 {
+		t.Fatalf("cancelled queued request was not removed: %d left", len(session.outNormal))
+	}
+	if len(session.outHigh) != 0 {
+		t.Fatalf("cancel for an unsent request should not be queued: %d", len(session.outHigh))
+	}
+	if session.outNormalLen != 0 {
+		t.Fatalf("queued byte count = %d, want 0", session.outNormalLen)
+	}
+}
+
+// TestEnqueuePrioritizesCancellationForInFlightRequest verifies that a cancel
+// for a request already on the wire uses the priority lane while normal
+// requests remain FIFO.
+func TestEnqueuePrioritizesCancellationForInFlightRequest(t *testing.T) {
+	session := &Session{}
+	session.outCond = sync.NewCond(&session.outMu)
+	request := []byte(`{"jsonrpc":"2.0","id":8,"method":"textDocument/inlayHint","params":{}}`)
+	if err := session.enqueueMessage(request); err != nil {
+		t.Fatalf("enqueue request: %v", err)
+	}
+	cancel := []byte(`{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":7}}`)
+	if err := session.enqueueMessage(cancel); err != nil {
+		t.Fatalf("enqueue cancel: %v", err)
+	}
+
+	session.outMu.Lock()
+	defer session.outMu.Unlock()
+	if len(session.outHigh) != 1 || len(session.outNormal) != 1 {
+		t.Fatalf("queues = high:%d normal:%d, want 1/1", len(session.outHigh), len(session.outNormal))
 	}
 }
 

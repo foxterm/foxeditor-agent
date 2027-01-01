@@ -35,6 +35,8 @@ type sessionState struct {
 	bytes        int
 	conn         *connection
 	stream       *transport.Stream
+	eventCond    *sync.Cond
+	delivery     *transport.Stream
 	detachedAt   time.Time
 	deleted      bool
 }
@@ -54,6 +56,7 @@ func (s *Server) ensureSession(id string) *sessionState {
 		return existing
 	}
 	state := &sessionState{server: s, id: id}
+	state.eventCond = sync.NewCond(&state.mu)
 	s.sessionStates[id] = state
 	return state
 }
@@ -92,6 +95,7 @@ func (s *Server) attachSession(conn *connection, stream *transport.Stream, id st
 	state.conn = conn
 	state.stream = stream
 	state.detachedAt = time.Time{}
+	state.startDeliveryLocked(stream, state.seq)
 	return state, nil
 }
 
@@ -114,7 +118,9 @@ func (s *Server) detachStream(stream *transport.Stream) {
 		if state.stream == stream {
 			state.conn = nil
 			state.stream = nil
+			state.delivery = nil
 			state.detachedAt = now
+			state.notifyLocked()
 		}
 		state.mu.Unlock()
 	}
@@ -135,7 +141,9 @@ func (s *Server) detachConnection(conn *connection) {
 		if state.conn == conn {
 			state.conn = nil
 			state.stream = nil
+			state.delivery = nil
 			state.detachedAt = now
+			state.notifyLocked()
 		}
 		state.mu.Unlock()
 	}
@@ -184,13 +192,16 @@ func (s *Server) authorizeSessionUse(id string, conn *connection, stream *transp
 	}
 	state.conn = nil
 	state.stream = nil
+	state.delivery = nil
 	state.detachedAt = time.Now()
+	state.notifyLocked()
 	return true
 }
 
 // publishSessionMessage assigns a monotonically increasing sequence number,
-// stores the event in the replay buffer, and delivers it to the attached stream
-// while holding the session lock to preserve ordering with reattachment replay.
+// stores the event in the replay buffer, and wakes the session's delivery
+// worker. It never performs network I/O while holding the session lock, so a
+// slow client can never stall an LSP stdout reader or another request.
 func (s *Server) publishSessionMessage(id string, message *protocol.Message) {
 	if id == "" || message == nil {
 		return
@@ -212,11 +223,7 @@ func (s *Server) publishSessionMessage(id string, message *protocol.Message) {
 	state.events = append(state.events, stored)
 	state.bytes += len(stored.Payload)
 	state.trimLocked()
-	if state.conn != nil && state.stream != nil {
-		if err := state.stream.WriteMessage(message); err != nil {
-			s.logger.Printf("failed to write %s/%s event for session %s: %v", message.Channel, message.Action, id, err)
-		}
-	}
+	state.notifyLocked()
 }
 
 func (state *sessionState) trimLocked() {
@@ -238,9 +245,10 @@ func (state *sessionState) firstRetainedSeqLocked() uint64 {
 	return state.seq + 1
 }
 
-// attachAndReplay atomically installs a new binding and replays every buffered
-// event after lastSeq. Future events cannot overtake the replay because they
-// wait on the same session lock.
+// attachAndReplay atomically installs a new binding and starts a delivery
+// worker at the client's last received sequence. The worker replays retained
+// events and then continues with live events in order, without holding the
+// session lock during network writes.
 func (s *Server) attachAndReplay(conn *connection, stream *transport.Stream, id string, lastSeq uint64) (protocol.SessionResumeResult, error) {
 	state := s.lookupSession(id)
 	if state == nil {
@@ -261,23 +269,104 @@ func (s *Server) attachAndReplay(conn *connection, stream *transport.Stream, id 
 	if lastSeq > 0 && lastSeq < state.seq && result.FirstSeq > lastSeq+1 {
 		result.Missed = result.FirstSeq - lastSeq - 1
 	}
-	for i := range state.events {
-		event := state.events[i]
-		if event.Seq <= lastSeq {
-			continue
-		}
-		if err := stream.WriteMessage(&event); err != nil {
-			// The binding is unusable; detach it and let the client retry.
-			state.conn = nil
-			state.stream = nil
-			state.detachedAt = time.Now()
-			return result, fmt.Errorf("replay session %s: %w", id, err)
-		}
-		result.Replayed++
+	// Older events may already have been trimmed; the client has just been
+	// told about that gap. Resume from the oldest retained event rather than
+	// treating the gap as a fatal replay error.
+	startCursor := lastSeq
+	if len(state.events) > 0 && startCursor+1 < state.events[0].Seq {
+		startCursor = state.events[0].Seq - 1
 	}
+	for i := range state.events {
+		if state.events[i].Seq > startCursor {
+			result.Replayed++
+		}
+	}
+	state.startDeliveryLocked(stream, startCursor)
 	result.Accepted = true
 	result.OK = true
 	return result, nil
+}
+
+func (state *sessionState) notifyLocked() {
+	if state.eventCond != nil {
+		state.eventCond.Broadcast()
+	}
+}
+
+// startDeliveryLocked starts the single ordered delivery worker for stream.
+// The caller holds state.mu. Events are written by the worker without holding
+// the lock, so a slow client never stalls the LSP stdout reader.
+func (state *sessionState) startDeliveryLocked(stream *transport.Stream, after uint64) {
+	if state.deleted || state.conn == nil || state.stream != stream {
+		return
+	}
+	if state.delivery == stream {
+		return
+	}
+	if state.eventCond == nil {
+		state.eventCond = sync.NewCond(&state.mu)
+	}
+	state.delivery = stream
+	state.notifyLocked()
+	go state.deliverEvents(stream, after)
+}
+
+// deliverEvents is the single writer for one attached stream. It snapshots
+// each event under state.mu and performs the network write outside the lock.
+// Cursor is the highest sequence already sent or deliberately skipped.
+func (state *sessionState) deliverEvents(stream *transport.Stream, after uint64) {
+	cursor := after
+	for {
+		state.mu.Lock()
+		if state.deleted || state.stream != stream || state.delivery != stream {
+			state.mu.Unlock()
+			return
+		}
+		if cursor >= state.seq {
+			state.eventCond.Wait()
+			state.mu.Unlock()
+			continue
+		}
+		var message protocol.Message
+		found := false
+		for i := range state.events {
+			if state.events[i].Seq > cursor {
+				message = state.events[i]
+				found = true
+				break
+			}
+		}
+		if !found {
+			// Events were trimmed before this worker could send them. Detach
+			// the stream so the client resumes with explicit gap information
+			// instead of silently missing a response.
+			state.conn = nil
+			state.stream = nil
+			state.delivery = nil
+			state.detachedAt = time.Now()
+			state.notifyLocked()
+			state.mu.Unlock()
+			stream.CancelWrite(0)
+			_ = stream.Close()
+			return
+		}
+		cursor = message.Seq
+		state.mu.Unlock()
+
+		if err := stream.WriteMessage(&message); err != nil {
+			state.mu.Lock()
+			if state.stream == stream {
+				state.conn = nil
+				state.stream = nil
+				state.delivery = nil
+				state.detachedAt = time.Now()
+				state.notifyLocked()
+			}
+			state.mu.Unlock()
+			_ = stream.Close()
+			return
+		}
+	}
 }
 
 // expireSessions removes detached sessions whose resume timeout elapsed and
@@ -293,6 +382,7 @@ func (s *Server) expireSessions(now time.Time) {
 			state.deleted = true
 			delete(s.sessionStates, id)
 			expired = append(expired, state)
+			state.notifyLocked()
 		}
 		state.mu.Unlock()
 	}
@@ -341,6 +431,7 @@ func (s *Server) removeSessionsForConnection(conn *connection) {
 			state.deleted = true
 			delete(s.sessionStates, id)
 			ids = append(ids, id)
+			state.notifyLocked()
 		}
 		state.mu.Unlock()
 	}

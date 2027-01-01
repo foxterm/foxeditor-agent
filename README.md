@@ -374,7 +374,9 @@ Framing guarantees:
 
 - Outgoing frames are exactly `Content-Length: <bytes>\r\n\r\n` plus the payload.
 - Incoming header blocks are capped at 64 KiB, payloads at 128 MiB. Only `Content-Length` is interpreted; other headers are ignored. Truncated or invalid lengths terminate that session with an `error` event.
-- Writes to stdin for one session are serialized. Requests affecting a session are also processed in arrival order when `sessionId` is supplied in the envelope, so `start` → `message` → `stop` can be sent without waiting for intermediate responses in normal use; waiting for the `start` response before sending `initialize` is still recommended.
+- Client→server LSP messages are accepted into a per-session ordered outbound queue and acknowledged after enqueue; a dedicated writer serializes the stdin writes. A busy language server therefore cannot block the request stream, and `$/cancelRequest` is handled by a priority lane. Cancellation removes a matching request that has not been written yet.
+- LSP stdout events are written by a per-session ordered delivery worker without holding the session lock during network I/O. Retained events are replayed from the client's `last_seq` after reconnect; if the replay buffer falls behind, the stream is detached so the client can resume with explicit gap information.
+- Requests affecting a session are processed in arrival order when `sessionId` is supplied in the envelope, so `start` → `message` → `stop` can be sent without waiting for intermediate responses in normal use; waiting for the `start` response before sending `initialize` is still recommended.
 
 Field example (not wire encoding; control requests are typed msgp and the message payload stays raw JSON-RPC):
 

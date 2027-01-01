@@ -247,7 +247,7 @@ func (c *client) handleLSP(env protocol.Envelope) {
 			c.fail(env, protocol.CodeInvalidRequest, "lsp message requires a sessionId")
 			return
 		}
-		if err := c.pool.Send(sessionID, env.Payload); err != nil {
+		if err := c.pool.Enqueue(sessionID, env.Payload); err != nil {
 			c.failError(env, err)
 			return
 		}

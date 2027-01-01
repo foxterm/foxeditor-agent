@@ -38,7 +38,20 @@ const (
 	// defaultPoolLimit is the default number of concurrent LSP processes allowed
 	// per connection.
 	defaultPoolLimit = 16
+	// Outbound client→server messages are queued per session so a blocked
+	// stdin write never holds the client stream. The normal queue is bounded;
+	// cancellation messages use a separate priority lane.
+	maxOutboundQueueItems = 4096
+	maxOutboundQueueBytes = 32 << 20
+	// Metadata needed to cancel an unsent request is only parsed for normal
+	// sized messages. Large notifications such as didOpen have no request id.
+	maxOutboundMetadataBytes = 64 << 10
 )
+
+type outboundMessage struct {
+	frame []byte
+	id    []byte
+}
 
 // Event types.
 const (
@@ -484,6 +497,7 @@ func (p *Pool) Start(ctx context.Context, opts StartOptions) (StartResult, error
 		stdoutDone:    make(chan struct{}),
 		stderrDone:    make(chan struct{}),
 	}
+	session.outCond = sync.NewCond(&session.outMu)
 
 	p.mu.Lock()
 	if p.closed {
@@ -502,6 +516,7 @@ func (p *Pool) Start(ctx context.Context, opts StartOptions) (StartResult, error
 
 	go session.stdoutLoop()
 	go session.stderrLoop()
+	go session.outboundLoop()
 	go session.waitLoop()
 
 	return StartResult{
@@ -541,6 +556,20 @@ func (p *Pool) Send(sessionID string, payload []byte) error {
 		return err
 	}
 	return session.writeMessage(payload)
+}
+
+// Enqueue validates one JSON-RPC message and appends it to the session's
+// ordered outbound queue. It returns once the message is accepted; the
+// language server's stdin is written by a dedicated worker so a busy server
+// cannot stall the client's request stream. Cancellation messages take a
+// priority lane, and a cancelled request that has not been written yet is
+// removed from the queue.
+func (p *Pool) Enqueue(sessionID string, payload []byte) error {
+	session, err := p.get(sessionID)
+	if err != nil {
+		return err
+	}
+	return session.enqueueMessage(payload)
 }
 
 // Stop sends SIGTERM to the specified session's process group and sends SIGKILL
@@ -636,6 +665,12 @@ type Session struct {
 	startedAt     time.Time
 
 	writeMu       sync.Mutex
+	outMu         sync.Mutex
+	outCond       *sync.Cond
+	outHigh       []outboundMessage
+	outNormal     []outboundMessage
+	outNormalLen  int64
+	outClosed     bool
 	stopOnce      sync.Once
 	stopRequested atomic.Bool
 	draining      atomic.Bool
@@ -646,21 +681,22 @@ type Session struct {
 	signal        string
 }
 
-// writeMessage writes `Content-Length: N\r\n\r\n` plus the JSON payload, as
-// specified by LSP.
-func (s *Session) writeMessage(payload []byte) error {
+// prepareOutbound validates the JSON-RPC payload, builds the LSP frame, and
+// extracts the request id/method metadata needed for cancellation. Metadata is
+// only parsed for normal sized messages; large notifications have no id.
+func prepareOutbound(payload []byte) (outboundMessage, bool, []byte, error) {
 	trimmed := bytes.TrimSpace(payload)
 	if len(trimmed) == 0 {
-		return newLSPError(CodeInvalidRequest, "LSP message is empty")
+		return outboundMessage{}, false, nil, newLSPError(CodeInvalidRequest, "LSP message is empty")
 	}
 	if len(payload) > MaxLSPMessageBytes {
-		return newLSPError(CodeWriteFailed, "LSP message exceeds the %d byte limit", MaxLSPMessageBytes)
+		return outboundMessage{}, false, nil, newLSPError(CodeWriteFailed, "LSP message exceeds the %d byte limit", MaxLSPMessageBytes)
 	}
 	if !json.Valid(payload) {
-		return newLSPError(CodeInvalidRequest, "LSP message is not valid JSON")
+		return outboundMessage{}, false, nil, newLSPError(CodeInvalidRequest, "LSP message is not valid JSON")
 	}
 	if trimmed[0] != '{' {
-		return newLSPError(CodeInvalidRequest, "LSP message must be a JSON object")
+		return outboundMessage{}, false, nil, newLSPError(CodeInvalidRequest, "LSP message must be a JSON object")
 	}
 	// Preserve the caller's original bytes (including leading and trailing JSON
 	// whitespace); Content-Length uses the original length.
@@ -669,12 +705,157 @@ func (s *Session) writeMessage(payload []byte) error {
 	frame = append(frame, header...)
 	frame = append(frame, payload...)
 
+	var id []byte
+	var cancelID []byte
+	isCancel := false
+	if len(payload) <= maxOutboundMetadataBytes {
+		var meta struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(payload, &meta) == nil {
+			id = bytes.TrimSpace(meta.ID)
+			if meta.Method == "$/cancelRequest" {
+				isCancel = true
+				var params struct {
+					ID json.RawMessage `json:"id"`
+				}
+				if json.Unmarshal(meta.Params, &params) == nil {
+					cancelID = bytes.TrimSpace(params.ID)
+				}
+			}
+		}
+	}
+	return outboundMessage{frame: frame, id: id}, isCancel, cancelID, nil
+}
+
+// writeMessage writes one frame synchronously. It is used by the synchronous
+// API and tests; the server's message path uses the ordered, priority queue.
+func (s *Session) writeMessage(payload []byte) error {
+	message, _, _, err := prepareOutbound(payload)
+	if err != nil {
+		return err
+	}
+	return s.writeFrame(message.frame)
+}
+
+func (s *Session) writeFrame(frame []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if err := writeFull(s.stdin, frame); err != nil {
 		return newLSPError(CodeWriteFailed, "failed to write to LSP stdin: %v", err)
 	}
 	return nil
+}
+
+// enqueueMessage validates the payload and queues it for the session's outbound
+// writer. A superseded request that is still queued is removed when its
+// $/cancelRequest arrives, so the language server never sees the stale request.
+func (s *Session) enqueueMessage(payload []byte) error {
+	message, isCancel, cancelID, err := prepareOutbound(payload)
+	if err != nil {
+		return err
+	}
+
+	s.outMu.Lock()
+	if s.outClosed {
+		s.outMu.Unlock()
+		return newLSPError(CodeWriteFailed, "LSP session is stopping")
+	}
+	if s.outCond == nil {
+		s.outMu.Unlock()
+		return s.writeFrame(message.frame)
+	}
+	if isCancel {
+		if len(cancelID) > 0 {
+			var removedBytes int64
+			var kept []outboundMessage
+			kept = s.outNormal[:0]
+			removed := false
+			for _, queued := range s.outNormal {
+				if len(queued.id) > 0 && bytes.Equal(queued.id, cancelID) {
+					removedBytes += int64(len(queued.frame))
+					removed = true
+					continue
+				}
+				kept = append(kept, queued)
+			}
+			s.outNormal = kept
+			s.outNormalLen -= removedBytes
+			if removed {
+				// The request never reached the language server; no cancel
+				// frame is needed.
+				s.outMu.Unlock()
+				return nil
+			}
+		}
+		if len(s.outHigh) >= maxOutboundQueueItems {
+			s.outMu.Unlock()
+			return newLSPError(CodeWriteFailed, "LSP cancellation queue is full")
+		}
+		s.outHigh = append(s.outHigh, outboundMessage{frame: message.frame})
+	} else {
+		if len(s.outNormal) >= maxOutboundQueueItems ||
+			s.outNormalLen+int64(len(message.frame)) > maxOutboundQueueBytes {
+			s.outMu.Unlock()
+			return newLSPError(CodeWriteFailed, "LSP outbound queue is full")
+		}
+		s.outNormal = append(s.outNormal, message)
+		s.outNormalLen += int64(len(message.frame))
+	}
+	s.outCond.Signal()
+	s.outMu.Unlock()
+	return nil
+}
+
+// outboundLoop writes queued frames in order, taking the cancellation lane
+// first. It never runs on the request stream, so a slow or busy language server
+// cannot block new requests or their cancellations.
+func (s *Session) outboundLoop() {
+	for {
+		s.outMu.Lock()
+		for len(s.outHigh) == 0 && len(s.outNormal) == 0 && !s.outClosed {
+			s.outCond.Wait()
+		}
+		if s.outClosed {
+			s.outMu.Unlock()
+			return
+		}
+		var message outboundMessage
+		if len(s.outHigh) > 0 {
+			message = s.outHigh[0]
+			s.outHigh = s.outHigh[1:]
+		} else {
+			message = s.outNormal[0]
+			s.outNormal = s.outNormal[1:]
+			s.outNormalLen -= int64(len(message.frame))
+		}
+		s.outMu.Unlock()
+
+		if err := s.writeFrame(message.frame); err != nil {
+			s.outMu.Lock()
+			s.outClosed = true
+			s.outHigh = nil
+			s.outNormal = nil
+			s.outNormalLen = 0
+			s.outCond.Broadcast()
+			s.outMu.Unlock()
+			if !s.stopRequested.Load() {
+				s.emit(Event{Type: EventError, Error: "failed to write to LSP stdin: " + err.Error()})
+			}
+			return
+		}
+	}
+}
+
+func (s *Session) closeOutbound() {
+	s.outMu.Lock()
+	s.outClosed = true
+	if s.outCond != nil {
+		s.outCond.Broadcast()
+	}
+	s.outMu.Unlock()
 }
 
 // writeFull writes in a loop until all bytes are written or an error occurs.
@@ -852,6 +1033,7 @@ func (s *Session) waitLoop() {
 	s.exitCode = code
 	s.signal = signal
 	s.pool.remove(s.id, s)
+	s.closeOutbound()
 	s.emit(Event{Type: EventExit, ExitCode: code, Signal: signal})
 	close(s.done)
 }
@@ -895,6 +1077,7 @@ func processExitStatus(err error) (int, string) {
 func (s *Session) stop(ctx context.Context, grace time.Duration) error {
 	s.stopRequested.Store(true)
 	s.stopOnce.Do(func() {
+		s.closeOutbound()
 		// Close stdin so a server that follows the LSP spec can exit gracefully,
 		// and signal the entire process group at the same time.
 		_ = syscall.Kill(-s.pid, syscall.SIGTERM)

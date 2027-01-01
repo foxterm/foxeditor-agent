@@ -374,7 +374,9 @@ TypeScript 跳过第 3 步：全局 `tsc` 可能是没有 `--lsp` 入口的旧�
 
 - 发送帧严格为 `Content-Length: <字节数>\r\n\r\n` + payload。
 - 入站头部上限 64 KiB，负载上限 128 MiB。只解析 `Content-Length`，忽略其他头。长度非法或消息截断会以 `error` 事件终止该会话。
-- 同一会话写入 stdin 的操作是串行的。信封中提供 `sessionId` 时，同一会话的动作按到达顺序处理，因此通常可以连续发送 `start` → `message` → `stop`；仍建议等 `start` 响应后再发送 `initialize`。
+- 客户端发往语言服务器的 LSP 消息进入每会话有序出站队列，入队后即应答；由独立写协程串行写 stdin。语言服务器繁忙时不会阻塞请求流，`$/cancelRequest` 走优先通道；尚未写出的被取消请求会直接从队列移除。
+- 语言服务器 stdout 事件由每会话有序投递协程写出，网络 I/O 期间不持有会话锁。重连后按客户端 `last_seq` 回放保留事件；若回放缓冲已落后，则断开 stream，让客户端带缺口信息恢复。
+- 信封中提供 `sessionId` 时，同一会话的动作按到达顺序处理，因此通常可以连续发送 `start` → `message` → `stop`；仍建议等 `start` 响应后再发送 `initialize`。
 
 字段示例（非线缆编码；控制请求是类型化 msgp，message payload 保持原始 JSON-RPC）：
 

@@ -54,7 +54,7 @@ FoxEditor Agent 是 FoxEditor 原生代码编辑器的单二进制远程开发�
 - macOS 或 Linux，`amd64` 或 `arm64`。
 - 运行时依赖取决于所用功能：
   - `go` 工具链：安装 `gopls`。
-  - Node.js 与 npm：安装 TypeScript、PHP、Python 语言服务器。
+  - Node.js 与 npm：安装 TypeScript、PHP、Python 以及其他 npm 语言服务器。
   - 网络访问：下载 GitHub Releases（Rust、Lua、clangd）与 npm 包。
   - `fsnotify` 已编译进二进制，不需要额外的系统 inotify 服务。
 
@@ -225,9 +225,13 @@ foxeditor-agent help
 语言与接受的别名：
 
 ```text
-go, typescript, php, python, rust, cpp, lua
+go, typescript, php, python, rust, cpp, lua, bash, yaml, json, html, css,
+markdown, dockerfile, vue, svelte, graphql, prisma, vim, sql
 golang → go；ts、js、javascript → typescript；py、python3 → python；
-rs → rust；c、c++、cc、cxx → cpp
+rs → rust；c、c++、cc、cxx → cpp；sh、shell、shellscript → bash；
+yml → yaml；jsonc → json；htm、xhtml → html；scss、less → css；
+md → markdown；docker、containerfile → dockerfile；gql → graphql；
+vimscript → vim
 ```
 
 ## 配置
@@ -458,6 +462,19 @@ Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使
 | `rust` | `rust-analyzer` | 无 |
 | `cpp` | `clangd` | 无 |
 | `lua` | `lua-language-server` | 无 |
+| `bash` | `bash-language-server` | `start` |
+| `yaml` | `yaml-language-server` | `--stdio` |
+| `json` | `vscode-json-language-server` | `--stdio` |
+| `html` | `vscode-html-language-server` | `--stdio` |
+| `css` | `vscode-css-language-server` | `--stdio` |
+| `markdown` | `vscode-markdown-language-server` | `--stdio` |
+| `dockerfile` | `docker-langserver` | `--stdio` |
+| `vue` | `vue-language-server` | `--stdio` |
+| `svelte` | `svelteserver` | `--stdio` |
+| `graphql` | `graphql-lsp` | `server -m stream` |
+| `prisma` | `prisma-language-server` | `--stdio` |
+| `vim` | `vim-language-server` | `--stdio` |
+| `sql` | `sql-language-server` | `up --method stdio` |
 
 事件：
 
@@ -497,6 +514,8 @@ id=1a77... channel=lsp action=message sessionId=go-1 payload={"jsonrpc":"2.0","i
 - **TypeScript**：`npm install --prefix <staging> --no-audit --no-fund --save-exact typescript-language-server typescript`，隔离安装到 `lsp/npm/typescript`，成功后原子移动到位；包装脚本为 `lsp/bin/typescript-language-server`。
 - **PHP**：隔离 npm 安装 `intelephense`。
 - **Python**：隔离 npm 安装 `pyright`；同时暴露 `pyright` 与真正的语言服务器命令 `pyright-langserver`。
+- **其他 npm 服务器**：Bash、YAML、JSON、HTML、CSS、Markdown、Dockerfile、Vue、Svelte、GraphQL、Prisma、Vimscript 与 SQL 沿用同一套隔离 npm 流程，安装到 `lsp/npm/<language>`。JSON、HTML、CSS、Markdown 共享 `vscode-langservers-extracted` 包。
+- **SQL**：同时安装 `vscode-languageserver-protocol@3.17.5`，这是最后一个仍允许 `sql-language-server` 通过旧导出路径加载的版本。
 - **Rust**：从最新 GitHub Release 下载对应 `darwin/arm64`、`darwin/amd64`、`linux/amd64` 或 `linux/arm64` 的官方 `rust-analyzer-<triple>.gz`（或 `.zip`）；`.gz` 直接解压到 `lsp/bin`。
 - **Lua**：解析最新 LuaLS 版本，下载平台归档（`darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64`），完整解压到 `lsp/servers/lua`，再为真实二进制创建包装脚本，保留相邻的运行时文件。
 - **C/C++**：`amd64` 下载官方 clangd 归档到 `lsp/servers/cpp`（保留资源目录），并生成 `lsp/bin/clangd`。`arm64` 没有官方发布归档：macOS 先用 `xcrun --find clangd`（Xcode Command Line Tools），再回退到 `brew install llvm`；Linux 先使用现有 `clangd`，再尝试 `apt-get`、`dnf`、`yum` 或 `pacman`（非 root 时使用 `sudo -n`）。错误信息会说明缺少的工具或软件包。
@@ -724,6 +743,19 @@ HTTP 升级失败同样使用这些错误码（`unauthorized`、`rate_limited`�
 | `rust` | `rust-analyzer` | GitHub Releases | 各系统架构的官方归档。 |
 | `cpp` | `clangd` | GitHub Releases（amd64）；Xcode CLT/Homebrew/系统包（arm64） | clangd 官方当前只发布 x86_64 归档。 |
 | `lua` | `lua-language-server` | GitHub Releases | 保留完整 LuaLS 发行包。 |
+| `bash` | `bash-language-server` | npm 隔离前缀 | 默认参数 `start`。 |
+| `yaml` | `yaml-language-server` | npm 隔离前缀 | 默认参数 `--stdio`。 |
+| `json` | `vscode-json-language-server` | npm 隔离前缀 | 包为 `vscode-langservers-extracted`，默认参数 `--stdio`。 |
+| `html` | `vscode-html-language-server` | npm 隔离前缀 | 包为 `vscode-langservers-extracted`，默认参数 `--stdio`。 |
+| `css` | `vscode-css-language-server` | npm 隔离前缀 | 包为 `vscode-langservers-extracted`，默认参数 `--stdio`。 |
+| `markdown` | `vscode-markdown-language-server` | npm 隔离前缀 | 包为 `vscode-langservers-extracted`，默认参数 `--stdio`。 |
+| `dockerfile` | `docker-langserver` | npm 隔离前缀 | 默认参数 `--stdio`。 |
+| `vue` | `vue-language-server` | npm 隔离前缀 | 默认参数 `--stdio`。 |
+| `svelte` | `svelteserver` | npm 隔离前缀 | 默认参数 `--stdio`。 |
+| `graphql` | `graphql-lsp` | npm 隔离前缀 | 默认参数 `server -m stream`（stdio 传输）。 |
+| `prisma` | `prisma-language-server` | npm 隔离前缀 | 默认参数 `--stdio`。 |
+| `vim` | `vim-language-server` | npm 隔离前缀 | 默认参数 `--stdio`。 |
+| `sql` | `sql-language-server` | npm 隔离前缀 | 默认参数 `up --method stdio`；固定 `vscode-languageserver-protocol@3.17.5`。 |
 
 安装器是自包含的：发行版解析、下载、安全解压、包装脚本与托管状态列表。发行包完整性依赖到配置的 GitHub 仓库的 HTTPS；安装脚本为归档额外提供可选 SHA-256 校验。`doctor` 会报告每个服务器的最终来源与路径。
 

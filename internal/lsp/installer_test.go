@@ -20,6 +20,10 @@ func TestRegistryCoversRequiredLanguages(t *testing.T) {
 	expected := map[string]string{
 		"go": "gopls", "typescript": "typescript-language-server", "php": "intelephense",
 		"python": "pyright-langserver", "rust": "rust-analyzer", "cpp": "clangd", "lua": "lua-language-server",
+		"bash": "bash-language-server", "yaml": "yaml-language-server", "json": "vscode-json-language-server",
+		"html": "vscode-html-language-server", "css": "vscode-css-language-server", "markdown": "vscode-markdown-language-server",
+		"dockerfile": "docker-langserver", "vue": "vue-language-server", "svelte": "svelteserver",
+		"graphql": "graphql-lsp", "prisma": "prisma-language-server", "vim": "vim-language-server", "sql": "sql-language-server",
 	}
 	definitions := Definitions()
 	if len(definitions) != len(expected) {
@@ -33,7 +37,11 @@ func TestRegistryCoversRequiredLanguages(t *testing.T) {
 			t.Fatalf("cannot look up language %s", def.ID)
 		}
 	}
-	for alias, canonical := range map[string]string{"ts": "typescript", "golang": "go", "c++": "cpp", "py": "python", "rs": "rust"} {
+	for alias, canonical := range map[string]string{
+		"ts": "typescript", "golang": "go", "c++": "cpp", "py": "python", "rs": "rust",
+		"sh": "bash", "shellscript": "bash", "yml": "yaml", "jsonc": "json", "md": "markdown",
+		"docker": "dockerfile", "gql": "graphql", "vimscript": "vim", "scss": "css",
+	} {
 		got, ok := NormalizeLanguage(alias)
 		if !ok || got != canonical {
 			t.Fatalf("alias %s should normalize to %s, got %q (%v)", alias, canonical, got, ok)
@@ -49,6 +57,27 @@ func TestRegistryCoversRequiredLanguages(t *testing.T) {
 	typescript, _ := DefinitionFor("typescript")
 	if len(typescript.Packages) != 2 || typescript.Packages[1] != "typescript" {
 		t.Fatalf("typescript must isolate the typescript dependency: %+v", typescript.Packages)
+	}
+	bash, _ := DefinitionFor("bash")
+	if len(bash.DefaultArgs) != 1 || bash.DefaultArgs[0] != "start" {
+		t.Fatalf("bash-language-server must start with 'start': %+v", bash.DefaultArgs)
+	}
+	graphql, _ := DefinitionFor("graphql")
+	if strings.Join(graphql.DefaultArgs, " ") != "server -m stream" {
+		t.Fatalf("unexpected graphql default args: %+v", graphql.DefaultArgs)
+	}
+	sql, _ := DefinitionFor("sql")
+	if strings.Join(sql.DefaultArgs, " ") != "up --method stdio" {
+		t.Fatalf("unexpected sql default args: %+v", sql.DefaultArgs)
+	}
+	foundPin := false
+	for _, pkg := range sql.Packages {
+		if pkg == "vscode-languageserver-protocol@3.17.5" {
+			foundPin = true
+		}
+	}
+	if !foundPin {
+		t.Fatalf("sql must pin the last protocol release usable by sql-language-server: %+v", sql.Packages)
 	}
 }
 

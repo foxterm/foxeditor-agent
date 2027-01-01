@@ -54,7 +54,7 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
 - macOS or Linux; `amd64` or `arm64`.
 - Runtime requirements depend on the feature in use:
   - `go` toolchain for installing `gopls`.
-  - Node.js and npm for TypeScript, PHP and Python servers.
+  - Node.js and npm for TypeScript, PHP, Python and the other npm-based servers.
   - Network access for GitHub Releases (Rust, Lua, clangd) and package downloads.
   - `fsnotify` is embedded in the binary; no system inotify daemon is required.
 
@@ -225,9 +225,13 @@ foxeditor-agent help
 Languages and accepted aliases:
 
 ```text
-go, typescript, php, python, rust, cpp, lua
+go, typescript, php, python, rust, cpp, lua, bash, yaml, json, html, css,
+markdown, dockerfile, vue, svelte, graphql, prisma, vim, sql
 golang → go; ts, js, javascript → typescript; py, python3 → python;
-rs → rust; c, c++, cc, cxx → cpp
+rs → rust; c, c++, cc, cxx → cpp; sh, shell, shellscript → bash;
+yml → yaml; jsonc → json; htm, xhtml → html; scss, less → css;
+md → markdown; docker, containerfile → dockerfile; gql → graphql;
+vimscript → vim
 ```
 
 ## Configuration
@@ -459,6 +463,19 @@ Default arguments:
 | `rust` | `rust-analyzer` | none |
 | `cpp` | `clangd` | none |
 | `lua` | `lua-language-server` | none |
+| `bash` | `bash-language-server` | `start` |
+| `yaml` | `yaml-language-server` | `--stdio` |
+| `json` | `vscode-json-language-server` | `--stdio` |
+| `html` | `vscode-html-language-server` | `--stdio` |
+| `css` | `vscode-css-language-server` | `--stdio` |
+| `markdown` | `vscode-markdown-language-server` | `--stdio` |
+| `dockerfile` | `docker-langserver` | `--stdio` |
+| `vue` | `vue-language-server` | `--stdio` |
+| `svelte` | `svelteserver` | `--stdio` |
+| `graphql` | `graphql-lsp` | `server -m stream` |
+| `prisma` | `prisma-language-server` | `--stdio` |
+| `vim` | `vim-language-server` | `--stdio` |
+| `sql` | `sql-language-server` | `up --method stdio` |
 
 Events:
 
@@ -498,6 +515,8 @@ Installation details:
 - **TypeScript**: `npm install --prefix <staging> --no-audit --no-fund --save-exact typescript-language-server typescript`, isolated under `lsp/npm/typescript`, then atomically moved into place. The wrapper is `lsp/bin/typescript-language-server`.
 - **PHP**: isolated npm install of `intelephense`.
 - **Python**: isolated npm install of `pyright`; wrappers expose both `pyright` and the actual language server command `pyright-langserver`.
+- **Other npm servers**: Bash, YAML, JSON, HTML, CSS, Markdown, Dockerfile, Vue, Svelte, GraphQL, Prisma, Vimscript and SQL use the same isolated npm pipeline under `lsp/npm/<language>`. JSON, HTML, CSS and Markdown share the `vscode-langservers-extracted` package.
+- **SQL**: also installs `vscode-languageserver-protocol@3.17.5`, the last release whose package exports still allow `sql-language-server` to load.
 - **Rust**: downloads the official `rust-analyzer-<triple>.gz` (or `.zip`) from the latest GitHub release for `darwin/arm64`, `darwin/amd64`, `linux/amd64` or `linux/arm64`; `.gz` is unpacked directly into `lsp/bin`.
 - **Lua**: resolves the latest LuaLS release, downloads the platform archive (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`), extracts the complete distribution into `lsp/servers/lua`, and writes a wrapper to the real binary. Adjacent runtime files are preserved.
 - **C/C++**: on `amd64`, downloads the official clangd archive into `lsp/servers/cpp` (keeping its resource directory) and writes `lsp/bin/clangd`. On `arm64`, official clangd archives are not published: macOS uses `xcrun --find clangd` (Xcode Command Line Tools) and then falls back to `brew install llvm`; Linux uses an existing `clangd` and then tries `apt-get`, `dnf`, `yum` or `pacman` (with `sudo -n` when not root). Errors explain the required tool or package.
@@ -725,6 +744,19 @@ Error codes are also used by HTTP upgrade failures (`unauthorized`, `rate_limite
 | `rust` | `rust-analyzer` | GitHub Releases | Official per-OS/arch archives. |
 | `cpp` | `clangd` | GitHub Releases (amd64); Xcode CLT/Homebrew/system packages (arm64) | Official clangd releases currently provide x86_64 archives only. |
 | `lua` | `lua-language-server` | GitHub Releases | Full LuaLS distribution is preserved. |
+| `bash` | `bash-language-server` | npm, isolated prefix | Default arg `start`. |
+| `yaml` | `yaml-language-server` | npm, isolated prefix | Default arg `--stdio`. |
+| `json` | `vscode-json-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted`. Default arg `--stdio`. |
+| `html` | `vscode-html-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted`. Default arg `--stdio`. |
+| `css` | `vscode-css-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted`. Default arg `--stdio`. |
+| `markdown` | `vscode-markdown-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted`. Default arg `--stdio`. |
+| `dockerfile` | `docker-langserver` | npm, isolated prefix | Default arg `--stdio`. |
+| `vue` | `vue-language-server` | npm, isolated prefix | Default arg `--stdio`. |
+| `svelte` | `svelteserver` | npm, isolated prefix | Default arg `--stdio`. |
+| `graphql` | `graphql-lsp` | npm, isolated prefix | Default args `server -m stream` (stdio transport). |
+| `prisma` | `prisma-language-server` | npm, isolated prefix | Default arg `--stdio`. |
+| `vim` | `vim-language-server` | npm, isolated prefix | Default arg `--stdio`. |
+| `sql` | `sql-language-server` | npm, isolated prefix | Default args `up --method stdio`; pins `vscode-languageserver-protocol@3.17.5`. |
 
 The installer is self-contained: release lookup, download, safe extraction, wrapper creation and managed-state listing. Release integrity relies on HTTPS to the configured GitHub repositories; the install script adds optional SHA-256 verification for archives. `doctor` reports each server's final source and path.
 

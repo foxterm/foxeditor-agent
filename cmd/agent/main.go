@@ -95,7 +95,8 @@ Commands:
   lsp list
         Show installed/available language servers.
   lsp install <language>
-        Install or update one of: go, typescript, php, python, rust, cpp, lua.
+        Install or update a language server; run foxeditor-agent lsp --help
+        for the full language and alias list.
   lsp uninstall <language>
         Remove only agent-managed files for a language.
   doctor [--json]
@@ -444,8 +445,11 @@ Subcommands:
   uninstall <language>    Remove managed files for a language
 
 Languages:
-  go, typescript, php, python, rust, cpp, lua
-  Aliases: golang, ts, js, javascript, py, python3, rs, c, c++, cc, cxx
+  go, typescript, php, python, rust, cpp, lua, bash, yaml, json, html, css,
+  markdown, dockerfile, vue, svelte, graphql, prisma, vim, sql
+  Aliases: golang, ts, js, javascript, py, python3, rs, c, c++, cc, cxx,
+  sh, shell, shellscript, yml, jsonc, htm, xhtml, scss, less, md, docker,
+  containerfile, gql, vimscript
 `)
 }
 

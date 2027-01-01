@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/foxterm/foxeditor-agent/internal/config"
+	"github.com/foxterm/foxeditor-agent/internal/lsp"
 )
 
 // TestTokenCommandOutput verifies the token command's output fields, URI, and
@@ -102,6 +103,19 @@ func TestConnectionURI(t *testing.T) {
 	uri := connectionURI(&config.Config{Host: "::1", Port: 58920, Token: "fxe_abc"})
 	if uri != "foxeditor://connect?host=%3A%3A1&port=58920&token=fxe_abc" {
 		t.Fatalf("IPv6 URI escaping is wrong: %s", uri)
+	}
+}
+
+// TestLSPUsageListsEveryLanguage keeps the CLI help in sync with the LSP
+// registry, so newly registered servers are discoverable from the command line.
+func TestLSPUsageListsEveryLanguage(t *testing.T) {
+	var output bytes.Buffer
+	printLSPUsage(&output)
+	usage := output.String()
+	for _, def := range lsp.Definitions() {
+		if !strings.Contains(usage, def.ID) {
+			t.Fatalf("lsp help is missing language %q:\n%s", def.ID, usage)
+		}
 	}
 }
 

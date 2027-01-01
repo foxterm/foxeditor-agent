@@ -114,9 +114,7 @@ func Current() (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot determine current executable path: %w", err)
 	}
-	if resolved, evalErr := filepath.EvalSymlinks(executable); evalErr == nil {
-		executable = resolved
-	}
+	executable = StableExecutablePath(executable)
 	account, err := resolveIdentity()
 	if err != nil {
 		return nil, err
@@ -132,6 +130,49 @@ func Current() (*Manager, error) {
 	}, nil
 }
 
+// StableExecutablePath returns a path that remains valid across package-manager
+// upgrades. Homebrew Cellar paths are mapped back to the version-independent
+// opt symlink; other executables keep the symlink-resolved path.
+func StableExecutablePath(executable string) string {
+	resolved := executable
+	if eval, err := filepath.EvalSymlinks(executable); err == nil {
+		resolved = eval
+	}
+	if opt, ok := homebrewOptPath(resolved); ok {
+		return opt
+	}
+	return resolved
+}
+
+// homebrewOptPath maps <prefix>/Cellar/foxeditor-agent/<version>/<rest> to the
+// stable <prefix>/opt/foxeditor-agent/<rest> symlink when it resolves to the
+// same file.
+func homebrewOptPath(resolved string) (string, bool) {
+	if !filepath.IsAbs(resolved) {
+		return "", false
+	}
+	parts := strings.Split(filepath.ToSlash(resolved), "/")
+	for i := 0; i+3 < len(parts); i++ {
+		if parts[i] != "Cellar" || parts[i+1] != "foxeditor-agent" {
+			continue
+		}
+		rest := parts[i+3:]
+		if len(rest) == 0 {
+			continue
+		}
+		candidateParts := append([]string{}, parts[:i]...)
+		candidateParts = append(candidateParts, "opt", "foxeditor-agent")
+		candidateParts = append(candidateParts, rest...)
+		candidate := filepath.FromSlash(strings.Join(candidateParts, "/"))
+		candidateResolved, err := filepath.EvalSymlinks(candidate)
+		if err != nil || candidateResolved != resolved {
+			continue
+		}
+		return candidate, true
+	}
+	return "", false
+}
+
 // Install installs and starts the system service, returning the service file path.
 func (m *Manager) Install() (string, error) {
 	switch m.GOOS {
@@ -142,6 +183,20 @@ func (m *Manager) Install() (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported operating system: %s", m.GOOS)
 	}
+}
+
+// Restart rewrites the service definition from the current executable and
+// restarts the service. Rewriting migrates old versioned Homebrew paths to the
+// stable opt path and refreshes the auto-restart flag.
+func (m *Manager) Restart() (string, error) {
+	status, err := m.Status()
+	if err != nil {
+		return "", err
+	}
+	if !status.Installed {
+		return "", errors.New("service is not installed; run `foxeditor-agent service install` first")
+	}
+	return m.Install()
 }
 
 // Uninstall stops and removes the system service. It is idempotent and returns
@@ -306,6 +361,7 @@ func buildLaunchdPlist(executable, home string) string {
 	b.WriteString("  <key>ProgramArguments</key>\n  <array>\n")
 	b.WriteString("    <string>" + xmlEscape(executable) + "</string>\n")
 	b.WriteString("    <string>start</string>\n")
+	b.WriteString("    <string>--auto-restart</string>\n")
 	b.WriteString("  </array>\n")
 	b.WriteString("  <key>RunAtLoad</key>\n  <true/>\n")
 	b.WriteString("  <key>KeepAlive</key>\n  <true/>\n")
@@ -327,8 +383,8 @@ func xmlEscape(value string) string {
 	return buffer.String()
 }
 
-// installSystemd writes the unit file and enables it with --now. Non-root calls
-// fail immediately.
+// installSystemd writes the unit file, enables it and restarts it. Non-root
+// calls fail immediately.
 func (m *Manager) installSystemd() (string, error) {
 	if os.Geteuid() != 0 {
 		return "", fmt.Errorf("the Linux system service requires root; run: sudo %q service install", m.Executable)
@@ -352,9 +408,15 @@ func (m *Manager) installSystemd() (string, error) {
 		cleanup()
 		return "", fmt.Errorf("systemctl daemon-reload failed: %w", err)
 	}
-	if _, err := runServiceCommand(systemctl, "enable", "--now", SystemdUnitName); err != nil {
+	if _, err := runServiceCommand(systemctl, "enable", SystemdUnitName); err != nil {
 		cleanup()
-		return "", fmt.Errorf("systemctl enable --now failed: %w", err)
+		return "", fmt.Errorf("systemctl enable failed: %w", err)
+	}
+	// enable alone does not restart a unit that is already active, so a
+	// reinstall after an upgrade would leave the old binary running.
+	if _, err := runServiceCommand(systemctl, "restart", SystemdUnitName); err != nil {
+		cleanup()
+		return "", fmt.Errorf("systemctl restart failed: %w", err)
 	}
 	return SystemdUnitPath, nil
 }
@@ -425,7 +487,7 @@ func buildSystemdUnit(executable, home, username, group string) string {
 	if home != "" {
 		b.WriteString("Environment=\"HOME=" + systemdValue(home) + "\"\n")
 	}
-	b.WriteString("ExecStart=" + systemdExecArgument(executable) + " start\n")
+	b.WriteString("ExecStart=" + systemdExecArgument(executable) + " start --auto-restart\n")
 	b.WriteString("Restart=on-failure\n")
 	b.WriteString("RestartSec=3\n")
 	b.WriteString("LimitNOFILE=65536\n\n")

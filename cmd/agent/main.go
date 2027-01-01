@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -76,11 +77,12 @@ Usage:
   foxeditor-agent <command> [options]
 
 Commands:
-  start [--host HOST] [--port PORT]
+  start [--host HOST] [--port PORT] [--auto-restart]
         Start the agent in the foreground. --host must be a loopback address;
         the local QUIC listener uses the port from agent.json (58920 by default).
         Explicit --host/--port values are persisted to agent.json so that
-        "token" prints matching details.
+        "token" prints matching details. --auto-restart watches the executable
+        and re-execs it when it is replaced; service definitions enable this.
   token [--rotate]
         Print Host, Port, Token and the foxeditor:// import URI.
         --rotate generates and persists a new token; a running agent reloads it.
@@ -93,7 +95,7 @@ Commands:
         Remove only agent-managed files for a language.
   doctor [--json]
         Inspect OS, architecture, shell, toolchains and language servers.
-  service install|uninstall|status
+  service install|restart|uninstall|status
         Manage the launchd (macOS) or systemd (Linux) service.
   version
         Print version and build information.
@@ -156,8 +158,9 @@ func runStart(args []string, stderr io.Writer) int {
 	fs := newFlagSet("start", stderr)
 	host := fs.String("host", "", "loopback listen host (default from agent.json / 127.0.0.1)")
 	port := fs.Int("port", 0, "listen port (default from agent.json / 58920)")
+	autoRestart := fs.Bool("auto-restart", false, "restart in place when the executable is replaced")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: foxeditor-agent start [--host HOST] [--port PORT]")
+		fmt.Fprintln(stderr, "Usage: foxeditor-agent start [--host HOST] [--port PORT] [--auto-restart]")
 		fs.PrintDefaults()
 	}
 	if cont, code := parseFlagSet(fs, args); !cont {
@@ -226,9 +229,52 @@ func runStart(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signalContext()
 	defer stop()
-	if err := srv.Run(ctx); err != nil {
-		fmt.Fprintf(stderr, "server failed: %v\n", err)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	var restartRequested atomic.Bool
+	var watchPath string
+	var watcherDone chan struct{}
+	if *autoRestart {
+		path, pathErr := resolveExecutablePath(os.Args[0])
+		if pathErr != nil {
+			logger.Printf("auto-restart disabled: %v", pathErr)
+		} else {
+			path = service.StableExecutablePath(path)
+			initial, identityErr := readExecutableIdentity(path)
+			if identityErr != nil {
+				logger.Printf("auto-restart disabled: %v", identityErr)
+			} else {
+				watchPath = path
+				watcherDone = make(chan struct{})
+				go func() {
+					defer close(watcherDone)
+					watchExecutable(runCtx, path, initial, executableWatchInterval, func() {
+						restartRequested.Store(true)
+						cancelRun()
+					})
+				}()
+				logger.Printf("Auto-restart watching %s", path)
+			}
+		}
+	}
+
+	runErr := srv.Run(runCtx)
+	cancelRun()
+	if watcherDone != nil {
+		<-watcherDone
+	}
+	if runErr != nil {
+		fmt.Fprintf(stderr, "server failed: %v\n", runErr)
 		return 1
+	}
+	if restartRequested.Load() && ctx.Err() == nil {
+		stop()
+		logger.Printf("Executable replaced; restarting")
+		if err := restartExecutable(watchPath); err != nil {
+			fmt.Fprintf(stderr, "failed to restart: %v\n", err)
+			return 1
+		}
 	}
 	return 0
 }
@@ -486,9 +532,9 @@ func runService(args []string, stdout, stderr io.Writer) int {
 	return runServicePlatform(args, stdout, stderr, runtime.GOOS, os.Geteuid(), runServiceWithSudo)
 }
 
-// runServicePlatform is the testable core of runService. On Linux, install and
-// uninstall re-execute through sudo with the absolute binary path; status is
-// always queried as the caller.
+// runServicePlatform is the testable core of runService. On Linux, install,
+// restart and uninstall re-execute through sudo with the absolute binary path;
+// status is always queried as the caller.
 func runServicePlatform(args []string, stdout, stderr io.Writer, goos string, euid int, elevate func([]string, io.Writer, io.Writer) int) int {
 	if len(args) != 1 {
 		printServiceUsage(stderr)
@@ -498,13 +544,13 @@ func runServicePlatform(args []string, stdout, stderr io.Writer, goos string, eu
 	case "help", "--help", "-h":
 		printServiceUsage(stdout)
 		return 0
-	case "install", "uninstall", "status":
+	case "install", "restart", "uninstall", "status":
 	default:
 		fmt.Fprintf(stderr, "unknown service subcommand: %s\n", args[0])
 		printServiceUsage(stderr)
 		return 2
 	}
-	if goos == "linux" && euid != 0 && (args[0] == "install" || args[0] == "uninstall") {
+	if goos == "linux" && euid != 0 && (args[0] == "install" || args[0] == "restart" || args[0] == "uninstall") {
 		return elevate(args, stdout, stderr)
 	}
 	manager, err := service.Current()
@@ -521,6 +567,14 @@ func runServicePlatform(args []string, stdout, stderr io.Writer, goos string, eu
 		}
 		fmt.Fprintf(stdout, "Service installed: %s\n", path)
 		fmt.Fprintln(stdout, "Use `foxeditor-agent token` to view connection details.")
+		return 0
+	case "restart":
+		path, err := manager.Restart()
+		if err != nil {
+			fmt.Fprintf(stderr, "failed to restart service: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Service restarted: %s\n", path)
 		return 0
 	case "uninstall":
 		if err := manager.Uninstall(); err != nil {
@@ -545,10 +599,10 @@ func runServicePlatform(args []string, stdout, stderr io.Writer, goos string, eu
 	return 2
 }
 
-// runServiceWithSudo re-executes a Linux service install/uninstall through
-// sudo using the absolute binary path. This avoids two common failures: sudo
-// resets PATH, so a user-local foxeditor-agent is not found, and the Linux
-// systemd service requires root.
+// runServiceWithSudo re-executes a Linux service install/restart/uninstall
+// through sudo using the absolute binary path. This avoids two common
+// failures: sudo resets PATH, so a user-local foxeditor-agent is not found,
+// and the Linux systemd service requires root.
 func runServiceWithSudo(args []string, stdout, stderr io.Writer) int {
 	executable, err := os.Executable()
 	if err != nil {
@@ -577,9 +631,11 @@ func runServiceWithSudo(args []string, stdout, stderr io.Writer) int {
 
 // printServiceUsage prints help for the service subcommands.
 func printServiceUsage(w io.Writer) {
-	fmt.Fprint(w, `Usage: foxeditor-agent service <install|uninstall|status>
+	fmt.Fprint(w, `Usage: foxeditor-agent service <install|restart|uninstall|status>
 
 macOS:  ~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist (run as the desktop user)
 Linux:  /etc/systemd/system/foxeditor-agent.service (sudo is requested automatically; if invoking sudo manually, pass the absolute binary path)
+
+restart refreshes the service definition from the current binary and restarts it.
 `)
 }

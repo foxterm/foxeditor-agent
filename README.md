@@ -91,6 +91,8 @@ The `foxterm/homebrew-tap` repository syncs `Formula/foxeditor-agent.rb` from th
 
 The formula installs the binary into Homebrew's `bin` directory and does not create or start a service. Run `foxeditor-agent token` and then `foxeditor-agent start` (or `foxeditor-agent service install`) after installation.
 
+After the service is installed, Homebrew upgrades are picked up automatically: the service definition records Homebrew's stable `opt` path and the agent re-execs itself when its executable is replaced. Services installed before v0.3.1 need one `foxeditor-agent service install` to adopt this behavior.
+
 ### Build and run from source
 
 ```bash
@@ -150,27 +152,27 @@ TLS identity:
 ## CLI reference
 
 ```text
-foxeditor-agent start [--host HOST] [--port PORT]
+foxeditor-agent start [--host HOST] [--port PORT] [--auto-restart]
 foxeditor-agent token [--rotate]
 foxeditor-agent lsp list
 foxeditor-agent lsp install <language>
 foxeditor-agent lsp uninstall <language>
 foxeditor-agent doctor [--json]
-foxeditor-agent service install|uninstall|status
+foxeditor-agent service install|restart|uninstall|status
 foxeditor-agent version
 foxeditor-agent help
 ```
 
 | Command | Behavior |
 | --- | --- |
-| `start` | Runs the loopback QUIC endpoint in the foreground and handles `SIGINT`/`SIGTERM` gracefully. `--host` must be a loopback address. Explicit `--host` / `--port` values are persisted to `agent.json`, so a later `token` prints matching details. |
+| `start` | Runs the loopback QUIC endpoint in the foreground and handles `SIGINT`/`SIGTERM` gracefully. `--host` must be a loopback address. Explicit `--host` / `--port` values are persisted to `agent.json`, so a later `token` prints matching details. `--auto-restart` watches the executable and re-execs it when the file is replaced; service definitions enable this automatically. |
 | `token` | Prints the loopback `Host`, `Port`, `Token` and import `URI`. Creates the config file on first use. |
 | `token --rotate` | Generates and persists a new token. A running agent reloads it automatically and closes old connections. |
 | `lsp list` | Shows each registered language, server binary, managed install state, final availability, source (`config`, `managed`, `path`) and resolved path. |
 | `lsp install <language>` | Installs or updates a server. Progress is printed to stderr and the final path to stdout. |
 | `lsp uninstall <language>` | Removes only files managed under `~/.foxeditor/lsp`; global installations on `PATH` are untouched. |
 | `doctor` | Collects OS, architecture, hostname, shell, login PATH, toolchain versions and the status of all language servers. `--json` prints the same report as JSON. |
-| `service` | Installs, removes or reports the launchd/systemd service. |
+| `service` | Installs, restarts, removes or reports the launchd/systemd service. `restart` re-renders the definition from the current executable before restarting. |
 | `version` | Prints agent version, commit and build date, injected with `-ldflags -X main.version=...` etc. |
 
 `discover` and LAN/mDNS options are intentionally absent. The only import endpoint is the loopback URI printed by `token`:
@@ -594,17 +596,20 @@ The installer is self-contained: release lookup, download, safe extraction, wrap
 
 ```bash
 foxeditor-agent service install
+foxeditor-agent service restart
 foxeditor-agent service status
 foxeditor-agent service uninstall
 ```
 
 - Install path: `~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist`.
 - Label: `app.foxterm.foxeditor.agent`.
-- ProgramArguments: `<absolute agent path> start`.
+- ProgramArguments: `<stable agent path> start --auto-restart`.
 - `RunAtLoad` and `KeepAlive` are enabled; `ProcessType` is `Background`.
 - Logs: `~/.foxeditor/logs/agent.out.log` and `~/.foxeditor/logs/agent.err.log`.
 - Run the command as the desktop user. The CLI refuses root/sudo because a root-owned LaunchAgent and config directory would break the user-scoped service.
+- Homebrew installs record the stable `opt` symlink, for example `/opt/homebrew/opt/foxeditor-agent/bin/foxeditor-agent`, instead of the versioned Cellar path.
 - Install writes the plist, runs `launchctl bootout` (ignoring “not loaded”), then `launchctl bootstrap gui/<uid> <plist>` with one retry.
+- Restart rewrites the plist from the current executable and bootstraps it again, so it also migrates an older versioned path.
 - Uninstall boots out the job and removes the plist; logs are retained.
 - Installing or uninstalling also unloads the pre-release `app.foxterm.agent` label and removes its plist, so an upgraded machine cannot run two agents.
 - Status checks the plist and `launchctl print gui/<uid>/app.foxterm.foxeditor.agent`.
@@ -613,25 +618,46 @@ foxeditor-agent service uninstall
 
 ```bash
 foxeditor-agent service install
+foxeditor-agent service restart
 foxeditor-agent service status
 foxeditor-agent service uninstall
 ```
 
 - Unit path: `/etc/systemd/system/foxeditor-agent.service`.
 - Documentation: `https://github.com/foxterm/foxeditor-agent`.
-- `service install` and `service uninstall` automatically re-execute themselves through `sudo` using the binary's absolute path. If you invoke `sudo` manually, pass the absolute path (`sudo "$(command -v foxeditor-agent)" service install`), because `sudo` resets `PATH` and may not see a user-local install under `~/.foxeditor/bin`.
+- `service install`, `service restart` and `service uninstall` automatically re-execute themselves through `sudo` using the binary's absolute path. If you invoke `sudo` manually, pass the absolute path (`sudo "$(command -v foxeditor-agent)" service install`), because `sudo` resets `PATH` and may not see a user-local install under `~/.foxeditor/bin`.
 - The elevated service runs as `SUDO_USER` with that user's home and primary group. If invoked directly as root, it runs as root — avoid that unless you intend it. The one-line installer's `--service` mode already uses the absolute path.
 - `Environment="HOME=<target home>"` ensures `~/.foxeditor/agent.json` is the correct user's configuration.
-- ExecStart: `<absolute agent path> start`; `Restart=on-failure`; `RestartSec=3`; `LimitNOFILE=65536`.
-- Install writes the unit, runs `systemctl daemon-reload`, then `systemctl enable --now foxeditor-agent.service`; a failure rolls back the unit file.
+- Homebrew installs record the stable `opt` symlink instead of the versioned Cellar path.
+- ExecStart: `<stable agent path> start --auto-restart`; `Restart=on-failure`; `RestartSec=3`; `LimitNOFILE=65536`.
+- Install writes the unit, runs `systemctl daemon-reload`, enables it, then runs `systemctl restart foxeditor-agent.service`; a failure rolls back the unit file.
 - Uninstall runs `systemctl disable --now`, removes the unit, reloads systemd and resets failed state. It is idempotent.
 - Status checks the unit file and `systemctl is-active`.
 
-The systemd unit is generated with escaping for spaces, quotes, `%` specifiers and `$` expansion in paths. Both service types depend on the agent binary remaining at the absolute path recorded at install time. Move/copy the binary to a stable location before installing the service.
+The systemd unit is generated with escaping for spaces, quotes, `%` specifiers and `$` expansion in paths. Homebrew and installer installations record stable paths. A service installed from a manually copied binary depends on that binary remaining at the recorded path; move it to a stable location before installing the service.
+
+### Upgrades and automatic restart
+
+Service definitions invoke `start --auto-restart`. The agent periodically checks its executable; when a package manager replaces it, the server shuts down and the process re-execs the new binary in place. The endpoint returns on the configured address after the new process starts. Active connections, LSP sessions and terminal sessions are dropped, while configuration and installed language servers are preserved.
+
+- Homebrew: `brew upgrade` replaces the target behind the stable `opt` symlink; the running service notices the replacement and restarts onto the new release without a manual `service install`.
+- One-line installer and custom installs: the service records the stable `~/.foxeditor/bin/foxeditor-agent` or the chosen `--prefix`.
+- Manual: `foxeditor-agent service restart` re-renders the service definition from the current executable and restarts it.
+- Migration: services created before v0.3.1 recorded a versioned Cellar path and did not enable the watcher. Run `foxeditor-agent service install` once after upgrading; later upgrades restart automatically.
+- The service manager also restarts the process after a crash: macOS `KeepAlive`, Linux `Restart=on-failure`.
 
 ## Stopping and uninstalling
 
-There is no `service stop` subcommand. Use the platform service manager for a temporary stop, or run `service uninstall` to stop the agent and remove its auto-start registration. Remove the service before uninstalling the binary; otherwise launchd/systemd keeps trying to start an executable that no longer exists.
+There is no `service stop` subcommand. Use `foxeditor-agent service restart` to restart the installed service, the platform service manager for a temporary stop, or `service uninstall` to stop the agent and remove its auto-start registration. Remove the service before uninstalling the binary; otherwise launchd/systemd keeps trying to start an executable that no longer exists.
+
+### Restart
+
+```bash
+foxeditor-agent service restart
+foxeditor-agent service status
+```
+
+Restart re-renders the service definition from the current executable, restarts it and is the simplest way to apply a manually replaced binary or changed host/port configuration. Linux requests `sudo` automatically.
 
 ### Stop temporarily
 

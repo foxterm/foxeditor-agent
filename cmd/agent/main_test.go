@@ -85,7 +85,7 @@ func TestHelpAndUnknownCommand(t *testing.T) {
 	if code := run([]string{"help"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("help should return 0")
 	}
-	if !strings.Contains(stdout.String(), "foxeditor-agent") || !strings.Contains(stdout.String(), "service install|uninstall|status") {
+	if !strings.Contains(stdout.String(), "foxeditor-agent") || !strings.Contains(stdout.String(), "service install|restart|uninstall|status") {
 		t.Fatalf("help output is incomplete:\n%s", stdout.String())
 	}
 	stdout.Reset()
@@ -144,9 +144,9 @@ func TestRunServiceWithSudoUsesAbsolutePath(t *testing.T) {
 }
 
 // TestRunServiceElevatesLinuxServiceActions verifies that non-root Linux
-// install and uninstall commands actually take the sudo elevation branch.
+// install, restart and uninstall commands actually take the sudo elevation branch.
 func TestRunServiceElevatesLinuxServiceActions(t *testing.T) {
-	for _, action := range []string{"install", "uninstall"} {
+	for _, action := range []string{"install", "restart", "uninstall"} {
 		t.Run(action, func(t *testing.T) {
 			called := false
 			elevate := func(got []string, _, _ io.Writer) int {

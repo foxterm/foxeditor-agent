@@ -89,6 +89,27 @@ class FoxeditorAgent < Formula
     bin.install "foxeditor-agent"
   end
 
+  def caveats
+    stale = false
+    plist = File.join(Dir.home, "Library/LaunchAgents/app.foxterm.foxeditor.agent.plist")
+    if File.file?(plist) && File.readable?(plist)
+      contents = File.read(plist)
+      stale ||= contents.include?("/Cellar/foxeditor-agent/") || !contents.include?("--auto-restart")
+    end
+    unit = "/etc/systemd/system/foxeditor-agent.service"
+    if File.file?(unit) && File.readable?(unit)
+      contents = File.read(unit)
+      stale ||= contents.include?("/Cellar/foxeditor-agent/") || !contents.include?("--auto-restart")
+    end
+    return unless stale
+
+    <<~EOS
+      The background service was installed by an older version. Refresh it once
+      so future upgrades restart the agent automatically:
+        foxeditor-agent service install
+    EOS
+  end
+
   test do
     assert_match version.to_s, shell_output("#{bin}/foxeditor-agent version")
   end

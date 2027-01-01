@@ -91,6 +91,8 @@ brew install foxeditor-agent
 
 Formula 只会把二进制安装到 Homebrew 的 `bin` 目录，不会创建或启动服务。安装后请执行 `foxeditor-agent token`，再执行 `foxeditor-agent start`（或 `foxeditor-agent service install`）。
 
+服务安装后，Homebrew 升级会自动生效：服务定义记录 Homebrew 的稳定 `opt` 路径，Agent 在可执行文件被替换后会重新执行自身。在 v0.3.1 之前安装的服务需要执行一次 `foxeditor-agent service install` 来启用这一机制。
+
 ### 从源码构建并运行
 
 ```bash
@@ -150,27 +152,27 @@ TLS 身份：
 ## CLI 参考
 
 ```text
-foxeditor-agent start [--host HOST] [--port PORT]
+foxeditor-agent start [--host HOST] [--port PORT] [--auto-restart]
 foxeditor-agent token [--rotate]
 foxeditor-agent lsp list
 foxeditor-agent lsp install <language>
 foxeditor-agent lsp uninstall <language>
 foxeditor-agent doctor [--json]
-foxeditor-agent service install|uninstall|status
+foxeditor-agent service install|restart|uninstall|status
 foxeditor-agent version
 foxeditor-agent help
 ```
 
 | 命令 | 行为 |
 | --- | --- |
-| `start` | 在前台运行回环 QUIC 端点，并优雅处理 `SIGINT`/`SIGTERM`。`--host` 必须是回环地址。显式 `--host`/`--port` 会写入 `agent.json`，之后 `token` 会输出匹配的连接信息。 |
+| `start` | 在前台运行回环 QUIC 端点，并优雅处理 `SIGINT`/`SIGTERM`。`--host` 必须是回环地址。显式 `--host`/`--port` 会写入 `agent.json`，之后 `token` 会输出匹配的连接信息。`--auto-restart` 会监视可执行文件，文件被替换时原地重新执行；服务定义会自动启用。 |
 | `token` | 输出回环 `Host`、`Port`、`Token` 与导入 `URI`；首次使用时会创建配置文件。 |
 | `token --rotate` | 生成并保存新 Token。运行中的 Agent 会自动重新加载，并关闭旧连接。 |
 | `lsp list` | 列出每个已注册语言的服务器二进制、托管安装状态、最终可用性、来源（`config`、`managed`、`path`）与解析路径。 |
 | `lsp install <language>` | 安装或更新服务器；进度输出到 stderr，最终路径输出到 stdout。 |
 | `lsp uninstall <language>` | 只删除 `~/.foxeditor/lsp` 下的托管文件，不触碰 `PATH` 上的全局安装。 |
 | `doctor` | 收集 OS、架构、主机名、Shell、登录 PATH、工具链版本与所有语言服务器状态；`--json` 输出相同的 JSON 报告。 |
-| `service` | 安装、移除或查询 launchd/systemd 服务状态。 |
+| `service` | 安装、重启、移除或查询 launchd/systemd 服务状态。`restart` 会根据当前可执行文件重新生成服务定义后再重启。 |
 | `version` | 输出版本、提交与构建时间（由 `-ldflags -X main.version=...` 等注入）。 |
 
 `discover` 与 LAN/mDNS 选项已被有意移除。唯一的导入端点是 `token` 输出的回环 URI：
@@ -594,17 +596,20 @@ App 相关的 SDK 能力：
 
 ```bash
 foxeditor-agent service install
+foxeditor-agent service restart
 foxeditor-agent service status
 foxeditor-agent service uninstall
 ```
 
 - 安装路径：`~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist`。
 - Label：`app.foxterm.foxeditor.agent`。
-- ProgramArguments：`<Agent 绝对路径> start`。
+- ProgramArguments：`<Agent 稳定路径> start --auto-restart`。
 - 开启 `RunAtLoad` 与 `KeepAlive`，`ProcessType` 为 `Background`。
 - 日志：`~/.foxeditor/logs/agent.out.log` 与 `~/.foxeditor/logs/agent.err.log`。
 - 请以桌面登录用户执行，不要使用 root/sudo；root 所有的 LaunchAgent 与配置目录会破坏用户级服务。
+- Homebrew 安装会记录稳定的 `opt` 符号链接，例如 `/opt/homebrew/opt/foxeditor-agent/bin/foxeditor-agent`，而不是带版本号的 Cellar 路径。
 - 安装会写入 plist，执行 `launchctl bootout`（忽略“未加载”错误），再执行 `launchctl bootstrap gui/<uid> <plist>`（失败时重试一次）。
+- 重启会根据当前可执行文件重写 plist 并重新 bootstrap，因此也能迁移旧的带版本号路径。
 - 卸载会 bootout 并删除 plist，日志保留。
 - 安装或卸载时还会卸载预发布阶段的 `app.foxterm.agent` 标签并删除其 plist，避免升级后的机器同时运行两个 Agent。
 - 状态查询检查 plist 与 `launchctl print gui/<uid>/app.foxterm.foxeditor.agent`。
@@ -613,25 +618,46 @@ foxeditor-agent service uninstall
 
 ```bash
 foxeditor-agent service install
+foxeditor-agent service restart
 foxeditor-agent service status
 foxeditor-agent service uninstall
 ```
 
 - 单元路径：`/etc/systemd/system/foxeditor-agent.service`。
 - Documentation：`https://github.com/foxterm/foxeditor-agent`。
-- `service install` 与 `service uninstall` 会自动使用二进制的绝对路径通过 `sudo` 重新执行。若手动调用 `sudo`，请传递绝对路径（`sudo "$(command -v foxeditor-agent)" service install`），因为 `sudo` 会重置 `PATH`，可能找不到安装在 `~/.foxeditor/bin` 下的用户级二进制。
+- `service install`、`service restart` 与 `service uninstall` 会自动使用二进制的绝对路径通过 `sudo` 重新执行。若手动调用 `sudo`，请传递绝对路径（`sudo "$(command -v foxeditor-agent)" service install`），因为 `sudo` 会重置 `PATH`，可能找不到安装在 `~/.foxeditor/bin` 下的用户级二进制。
 - 提权后的服务以 `SUDO_USER` 身份、该用户的主目录和主组运行；直接以 root 调用则以 root 运行——除非确有必要，否则不要这样做。一行安装脚本的 `--service` 模式已经使用绝对路径。
 - `Environment="HOME=<目标用户主目录>"` 保证读取正确的 `~/.foxeditor/agent.json`。
-- ExecStart：`<Agent 绝对路径> start`；`Restart=on-failure`；`RestartSec=3`；`LimitNOFILE=65536`。
-- 安装写入单元后执行 `systemctl daemon-reload` 与 `systemctl enable --now foxeditor-agent.service`；失败时会回滚单元文件。
+- Homebrew 安装会记录稳定的 `opt` 符号链接，而不是带版本号的 Cellar 路径。
+- ExecStart：`<Agent 稳定路径> start --auto-restart`；`Restart=on-failure`；`RestartSec=3`；`LimitNOFILE=65536`。
+- 安装写入单元后执行 `systemctl daemon-reload`、`systemctl enable foxeditor-agent.service`，再执行 `systemctl restart foxeditor-agent.service`；失败时会回滚单元文件。
 - 卸载执行 `systemctl disable --now`、删除单元、reload systemd 并 reset failed，可重复执行。
 - 状态查询检查单元文件与 `systemctl is-active`。
 
-生成的 systemd 单元会转义路径中的空格、引号、`%` 说明符与 `$` 展开。两种服务都依赖安装时记录的 Agent 绝对路径；安装服务前请把二进制放到稳定位置。
+生成的 systemd 单元会转义路径中的空格、引号、`%` 说明符与 `$` 展开。Homebrew 与安装脚本记录稳定路径；从手动拷贝的二进制安装服务时，该二进制必须留在记录的路径。安装服务前请把二进制放到稳定位置。
+
+### 升级与自动重启
+
+服务定义会传入 `start --auto-restart`。Agent 会定期检查自身可执行文件；包管理器替换文件后，服务端关闭，进程原地重新执行新二进制。新进程启动后会在配置的地址上重新监听。活动连接、LSP 会话和终端会话会断开，配置和已安装语言服务器会保留。
+
+- Homebrew：`brew upgrade` 会替换稳定 `opt` 符号链接指向的目标；运行中的服务发现替换后会自动重启到新版本，无需手动 `service install`。
+- 一行安装脚本与自定义安装：服务记录稳定的 `~/.foxeditor/bin/foxeditor-agent` 或指定的 `--prefix`。
+- 手动操作：`foxeditor-agent service restart` 会根据当前可执行文件重新生成服务定义并重启。
+- 迁移：v0.3.1 之前创建的服务记录了带版本号的 Cellar 路径，且未启用监视器。升级后请执行一次 `foxeditor-agent service install`；之后的升级会自动重启。
+- 崩溃时服务管理器也会重启进程：macOS 使用 `KeepAlive`，Linux 使用 `Restart=on-failure`。
 
 ## 停止与卸载
 
-没有单独的 `service stop` 子命令。临时停止请使用平台的服务管理器；`service uninstall` 会停止服务并移除自动启动注册。请先移除服务再卸载二进制，否则 launchd/systemd 仍会尝试启动已经不存在的程序。
+没有单独的 `service stop` 子命令。可以用 `foxeditor-agent service restart` 重启已安装的服务，用平台服务管理器临时停止，或用 `service uninstall` 停止服务并移除自动启动注册。请先移除服务再卸载二进制，否则 launchd/systemd 仍会尝试启动已经不存在的程序。
+
+### 重启
+
+```bash
+foxeditor-agent service restart
+foxeditor-agent service status
+```
+
+重启会根据当前可执行文件重新生成服务定义并启动，是应用手动替换的二进制或修改 host/port 配置的最简单方式。Linux 会自动请求 `sudo`。
 
 ### 临时停止
 

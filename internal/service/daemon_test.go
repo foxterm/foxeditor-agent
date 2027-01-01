@@ -2,10 +2,12 @@ package service
 
 import (
 	"encoding/xml"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -33,6 +35,7 @@ func TestBuildLaunchdPlist(t *testing.T) {
 		"<string>" + LaunchdLabel + "</string>",
 		"<string>/Applications/Fox Editor &amp; Tools/foxeditor-agent</string>",
 		"<string>start</string>",
+		"<string>--auto-restart</string>",
 		"<key>RunAtLoad</key>",
 		"<key>KeepAlive</key>",
 		"<string>/Users/fox user/.foxeditor/logs/agent.out.log</string>",
@@ -78,7 +81,7 @@ func TestBuildSystemdUnit(t *testing.T) {
 		"User=alice",
 		"Group=alice",
 		`Environment="HOME=/home/alice"`,
-		`ExecStart="/opt/Fox Editor/foxeditor-agent" start`,
+		`ExecStart="/opt/Fox Editor/foxeditor-agent" start --auto-restart`,
 		"Restart=on-failure",
 		"WantedBy=multi-user.target",
 	}
@@ -89,11 +92,113 @@ func TestBuildSystemdUnit(t *testing.T) {
 	}
 	// Specifier and variable characters must be escaped.
 	unit = buildSystemdUnit(`/opt/100%/agent$bin "quoted"`, `/home/a"b`, "alice", "staff")
-	if !strings.Contains(unit, `ExecStart="/opt/100%%/agent$$bin \"quoted\"" start`) {
+	if !strings.Contains(unit, `ExecStart="/opt/100%%/agent$$bin \"quoted\"" start --auto-restart`) {
 		t.Fatalf("wrong ExecStart escaping:\n%s", unit)
 	}
 	if !strings.Contains(unit, `Environment="HOME=/home/a\"b"`) {
 		t.Fatalf("wrong Environment escaping:\n%s", unit)
+	}
+}
+
+// TestStableExecutablePathMapsHomebrewCellar verifies that a Homebrew Cellar
+// path is replaced with the stable opt symlink, so the service definition
+// survives version upgrades.
+func TestStableExecutablePathMapsHomebrewCellar(t *testing.T) {
+	prefix := t.TempDir()
+	versionDir := filepath.Join(prefix, "Cellar", "foxeditor-agent", "1.2.3")
+	binDir := filepath.Join(versionDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	binary := filepath.Join(binDir, "foxeditor-agent")
+	if err := os.WriteFile(binary, []byte("test"), 0o755); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	optDir := filepath.Join(prefix, "opt")
+	if err := os.MkdirAll(optDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll opt: %v", err)
+	}
+	if err := os.Symlink(versionDir, filepath.Join(optDir, "foxeditor-agent")); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	want := filepath.Join(optDir, "foxeditor-agent", "bin", "foxeditor-agent")
+	if got := StableExecutablePath(binary); got != want {
+		t.Fatalf("StableExecutablePath = %q, want %q", got, want)
+	}
+}
+
+// TestStableExecutablePathKeepsNonHomebrewPath verifies that ordinary installs
+// keep their resolved executable path.
+func TestStableExecutablePathKeepsNonHomebrewPath(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "foxeditor-agent")
+	if err := os.WriteFile(binary, []byte("test"), 0o755); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if got := StableExecutablePath(binary); got != binary {
+		t.Fatalf("StableExecutablePath = %q, want %q", got, binary)
+	}
+}
+
+// TestRestartRequiresInstalledService verifies that restart does not silently
+// install a missing service.
+func TestRestartRequiresInstalledService(t *testing.T) {
+	manager := &Manager{GOOS: "darwin", Executable: "/bin/true", Home: t.TempDir()}
+	if _, err := manager.Restart(); err == nil {
+		t.Fatalf("restart should fail when the service is not installed")
+	}
+}
+
+// TestRestartLaunchdRewritesDefinition verifies that restart refreshes the
+// plist with the stable executable and the auto-restart flag, then bootstraps
+// the refreshed job.
+func TestRestartLaunchdRewritesDefinition(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the macOS service refuses to run as root")
+	}
+	home := t.TempDir()
+	binDir := t.TempDir()
+	callsPath := filepath.Join(t.TempDir(), "launchctl.log")
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> '%s'
+if [ "$1" = "print" ]; then
+  echo 'state = running'
+fi
+`, callsPath)
+	if err := os.WriteFile(filepath.Join(binDir, "launchctl"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake launchctl: %v", err)
+	}
+	t.Setenv("PATH", binDir)
+
+	executable := "/opt/homebrew/opt/foxeditor-agent/bin/foxeditor-agent"
+	manager := &Manager{
+		GOOS:       "darwin",
+		Executable: executable,
+		Home:       home,
+		UID:        strconv.Itoa(os.Getuid()),
+	}
+	if _, err := manager.Install(); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if _, err := manager.Restart(); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	plistPath := filepath.Join(home, filepath.FromSlash(LaunchdPlistRel))
+	data, err := os.ReadFile(plistPath)
+	if err != nil {
+		t.Fatalf("read plist: %v", err)
+	}
+	for _, want := range []string{"<string>" + executable + "</string>", "<string>--auto-restart</string>"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("plist missing %q:\n%s", want, data)
+		}
+	}
+	calls, err := os.ReadFile(callsPath)
+	if err != nil {
+		t.Fatalf("read launchctl log: %v", err)
+	}
+	if !strings.Contains(string(calls), "bootstrap") {
+		t.Fatalf("launchctl bootstrap was not called:\n%s", calls)
 	}
 }
 

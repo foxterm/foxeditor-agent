@@ -41,6 +41,7 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
 - [Error code reference](#error-code-reference)
 - [Language server registry](#language-server-registry)
 - [System service](#system-service)
+- [Stopping and uninstalling](#stopping-and-uninstalling)
 - [Install script](#install-script)
 - [Building and testing](#building-and-testing)
 - [Project layout](#project-layout)
@@ -800,6 +801,76 @@ foxeditor-agent service uninstall
 - Status checks the unit file and `systemctl is-active`.
 
 The systemd unit is generated with escaping for spaces, quotes, `%` specifiers and `$` expansion in paths. Both service types depend on the agent binary remaining at the absolute path recorded at install time. Move/copy the binary to a stable location before installing the service.
+
+## Stopping and uninstalling
+
+There is no `service stop` subcommand. Use the platform service manager for a temporary stop, or run `service uninstall` to stop the agent and remove its auto-start registration. Remove the service before uninstalling the binary; otherwise launchd/systemd keeps trying to start an executable that no longer exists.
+
+### Stop temporarily
+
+```bash
+# macOS, as the desktop user
+launchctl bootout gui/$(id -u)/app.foxterm.foxeditor.agent
+
+# Linux
+sudo systemctl stop foxeditor-agent
+```
+
+The macOS plist stays in `~/Library/LaunchAgents`, so the agent starts again at the next login. An enabled systemd unit starts again at the next boot. Stop a foreground `foxeditor-agent start` with Ctrl-C.
+
+### Remove the service
+
+```bash
+foxeditor-agent service uninstall
+foxeditor-agent service status
+```
+
+macOS does not need `sudo`; Linux automatically re-executes the command through `sudo`. `service status` should then report `Installed: false` and `Running: false`. This stops the agent, removes `~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist` or `/etc/systemd/system/foxeditor-agent.service`, and keeps configuration, language servers and logs.
+
+### Remove the binary
+
+Homebrew:
+
+```bash
+brew uninstall foxterm/tap/foxeditor-agent
+```
+
+One-line installer:
+
+```bash
+rm -f "${FOXEDITOR_AGENT_PREFIX:-$HOME/.foxeditor/bin}/foxeditor-agent"
+```
+
+The install script does not edit shell startup files. If you added the printed `PATH` export manually, remove that line. If you installed to a custom `--prefix`, delete the binary from that directory.
+
+### Remove user data
+
+```bash
+rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"
+```
+
+This removes `agent.json` (including the access token), `tls/` (LAN TLS identity), managed language servers under `lsp/`, logs when present, and, for script installs using the default prefix, `bin/`. Homebrew does not manage these files. Without this step, a later installation keeps the existing token and language servers. Linux journal history is not removed by this command.
+
+On macOS, FoxEditor may still keep the saved **FoxEditor Remote Agent** token in the login Keychain; removing the agent does not remove that item. Delete it in Keychain Access if you want to clear it. `brew untap foxterm/tap` removes the Homebrew tap when it is no longer needed.
+
+### Full sequence
+
+Homebrew on macOS:
+
+```bash
+foxeditor-agent service uninstall
+foxeditor-agent service status
+brew uninstall foxterm/tap/foxeditor-agent
+rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # optional: also remove token, LSPs and logs
+```
+
+Homebrew on Linux:
+
+```bash
+foxeditor-agent service uninstall   # requests sudo automatically
+brew uninstall foxterm/tap/foxeditor-agent
+rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # optional
+```
 
 ## Install script
 

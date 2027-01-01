@@ -41,6 +41,7 @@ FoxEditor Agent 是 FoxEditor 原生代码编辑器的单二进制远程开发�
 - [错误码对照](#错误码对照)
 - [语言服务器注册表](#语言服务器注册表)
 - [系统服务](#系统服务)
+- [停止与卸载](#停止与卸载)
 - [安装脚本](#安装脚本)
 - [构建与测试](#构建与测试)
 - [项目结构](#项目结构)
@@ -799,6 +800,76 @@ foxeditor-agent service uninstall
 - 状态查询检查单元文件与 `systemctl is-active`。
 
 生成的 systemd 单元会转义路径中的空格、引号、`%` 说明符与 `$` 展开。两种服务都依赖安装时记录的 Agent 绝对路径；安装服务前请把二进制放到稳定位置。
+
+## 停止与卸载
+
+没有单独的 `service stop` 子命令。临时停止请使用平台的服务管理器；`service uninstall` 会停止服务并移除自动启动注册。请先移除服务再卸载二进制，否则 launchd/systemd 仍会尝试启动已经不存在的程序。
+
+### 临时停止
+
+```bash
+# macOS，以桌面登录用户执行
+launchctl bootout gui/$(id -u)/app.foxterm.foxeditor.agent
+
+# Linux
+sudo systemctl stop foxeditor-agent
+```
+
+macOS 的 plist 仍在 `~/Library/LaunchAgents`，下次登录后会再次启动；Linux 上已启用的单元会在下次开机时再次启动。前台运行的 `foxeditor-agent start` 用 Ctrl-C 停止。
+
+### 移除服务
+
+```bash
+foxeditor-agent service uninstall
+foxeditor-agent service status
+```
+
+macOS 不需要 `sudo`；Linux 会自动通过 `sudo` 重新执行。随后 `service status` 应显示 `Installed: false` 与 `Running: false`。该命令会停止 Agent，删除 `~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist` 或 `/etc/systemd/system/foxeditor-agent.service`，但会保留配置、语言服务器和日志。
+
+### 移除二进制
+
+Homebrew：
+
+```bash
+brew uninstall foxterm/tap/foxeditor-agent
+```
+
+一行安装脚本：
+
+```bash
+rm -f "${FOXEDITOR_AGENT_PREFIX:-$HOME/.foxeditor/bin}/foxeditor-agent"
+```
+
+安装脚本不会修改 Shell 启动文件；如果你手动添加了提示输出的 `PATH` 配置，请自行删除那一行。使用自定义 `--prefix` 安装时，删除对应目录中的二进制。
+
+### 移除用户数据
+
+```bash
+rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"
+```
+
+这会删除 `agent.json`（包含访问 Token）、`tls/`（LAN TLS 身份）、`lsp/` 下托管的语言服务器、存在时的日志，以及使用默认前缀的一行脚本安装的 `bin/`。Homebrew 不管理这些文件。不执行这一步时，下次安装会继续使用原有 Token 和语言服务器。该命令不会删除 Linux 的 journal 历史记录。
+
+macOS 上，FoxEditor 可能仍在登录钥匙串里保存 **FoxEditor Remote Agent** 的 Token；移除 Agent 不会删除该条目。需要清理时请在“钥匙串访问”中删除。不再使用时，`brew untap foxterm/tap` 可以移除 Homebrew tap。
+
+### 完整顺序
+
+macOS，Homebrew：
+
+```bash
+foxeditor-agent service uninstall
+foxeditor-agent service status
+brew uninstall foxterm/tap/foxeditor-agent
+rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # 可选：同时删除 Token、语言服务器和日志
+```
+
+Linux，Homebrew：
+
+```bash
+foxeditor-agent service uninstall   # 自动请求 sudo
+brew uninstall foxterm/tap/foxeditor-agent
+rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # 可选
+```
 
 ## 安装脚本
 

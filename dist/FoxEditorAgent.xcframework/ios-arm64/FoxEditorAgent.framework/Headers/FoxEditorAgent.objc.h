@@ -849,7 +849,11 @@ each dimension.
  */
 - (FoxEditorAgentRuntimeInfo* _Nullable)runtime:(NSError* _Nullable* _Nullable)error;
 /**
- * SendLSPMessage writes one complete LSP JSON message to a session's stdin.
+ * SendLSPMessage submits one complete LSP JSON message to the session's
+ordered outbound queue. The Agent acknowledges after validation/enqueue; a
+dedicated writer performs the stdin write, so a busy language server cannot
+delay later messages or $/cancelRequest. Cancellation takes a priority lane
+and removes a cancelled request that has not been written yet.
 
 messageJSON must be the JSON-RPC message itself, for example
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}. The client adds

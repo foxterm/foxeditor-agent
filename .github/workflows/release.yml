@@ -22,6 +22,10 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           make dist VERSION="$version" COMMIT="${GITHUB_SHA::7}" BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - name: Render Homebrew formula
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          ./scripts/render-homebrew-formula.sh "$version" dist/SHA256SUMS > dist/foxeditor-agent.rb
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -229,6 +229,12 @@ func (r *Resolver) Resolve(ctx context.Context, language string) (Resolved, erro
 		}, nil
 	}
 
+	if def.ManagedOnly {
+		return Resolved{}, newLSPError(CodeServerNotFound,
+			"No %s language server installed. Run `foxeditor-agent lsp install %s` (PATH lookup is disabled for this server)",
+			def.Name, def.ID)
+	}
+
 	// 3. Full PATH of the login shell.
 	pathValue := r.loginPath(ctx)
 	if command, err := shellenv.FindInPath(def.Binary, pathValue); err == nil {

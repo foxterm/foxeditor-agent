@@ -11,6 +11,9 @@ import (
 type InstallerLanguage struct {
 	// Language is the canonical language identifier.
 	Language string
+	// Aliases lists the other identifiers accepted for this language. Editor
+	// clients use them to map their own language identifiers to Language.
+	Aliases *StringList
 	// Name is the display name.
 	Name string
 	// Summary is the agent's description of the language server. It is called
@@ -19,7 +22,7 @@ type InstallerLanguage struct {
 	Summary string
 	// Binary is the default language server executable name.
 	Binary string
-	// Method is the installation strategy, such as go-install or npm.
+	// Method is the installation strategy, such as go-install, npm, github-release or npm-package.
 	Method string
 	// Installed is true when a managed installation is present.
 	Installed bool
@@ -152,6 +155,7 @@ func (s *Session) ListInstallerLanguages() (*InstallerList, error) {
 func installerLanguageFromProtocol(language protocol.InstallerLanguage) InstallerLanguage {
 	return InstallerLanguage{
 		Language:     language.Language,
+		Aliases:      newStringList(language.Aliases),
 		Name:         language.Name,
 		Summary:      language.Description,
 		Binary:       language.Binary,

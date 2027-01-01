@@ -2,8 +2,8 @@
 //
 // The installer only writes managed content to ~/.foxeditor/lsp:
 //   - bin/     stable launch wrapper scripts (second level in lookup priority)
-//   - npm/     isolated install directory for npm install --prefix
-//   - servers/ complete distribution archives extracted from GitHub Releases (keeps adjacent resources required at runtime)
+//   - npm/     isolated npm prefixes for Node-based language servers
+//   - servers/ complete distributions or standalone native packages extracted from archives (keeps adjacent resources required at runtime)
 //   - tmp/     temporary directory for downloads and extraction
 package lsp
 
@@ -13,9 +13,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"net/url"
@@ -39,8 +44,11 @@ type InstallMethod string
 
 // Supported built-in installation strategies.
 const (
-	MethodGoInstall     InstallMethod = "go-install"
-	MethodNPM           InstallMethod = "npm"
+	MethodGoInstall InstallMethod = "go-install"
+	MethodNPM       InstallMethod = "npm"
+	// MethodNPMPackage downloads an official platform package from the npm registry and extracts
+	// its standalone executable. It does not invoke npm or require Node.js at install or run time.
+	MethodNPMPackage    InstallMethod = "npm-package"
 	MethodGitHubRelease InstallMethod = "github-release"
 )
 
@@ -90,18 +98,31 @@ type Definition struct {
 	DefaultArgs []string `json:"defaultArgs"`
 	// Method is the installation strategy.
 	Method InstallMethod `json:"method"`
-	// Packages is the list of go install targets or npm packages.
+	// Packages is the list of go install targets or pinned npm packages.
 	Packages []string `json:"packages,omitempty"`
+	// NativePackages maps GOOS/GOARCH to exact npm package specs (name@version) that ship a
+	// standalone executable. The tarball is downloaded from the npm registry and extracted.
+	NativePackages map[string]string `json:"-"`
+	// Entry is the path of the executable inside the extracted package for MethodNPMPackage.
+	Entry string `json:"-"`
+	// ManagedOnly disables PATH lookup. Use it when the executable name can collide with a
+	// globally installed tool that does not provide the required LSP entry point.
+	ManagedOnly bool `json:"-"`
 	// Repo is the GitHub Releases repository (owner/name).
 	Repo string `json:"repo,omitempty"`
 	// Binaries are all command names that must be exposed in bin/ after installation.
 	Binaries []string `json:"binaries"`
 	// Requirements describes the system tools required before installation.
 	Requirements []string `json:"requirements"`
+	// LegacyBinaries are wrapper names written by earlier releases. Install and uninstall remove
+	// them so an upgrade cannot keep resolving an obsolete launch script.
+	LegacyBinaries []string `json:"-"`
 }
 
-// registry stores built-in language definitions in stable order. Python uses the npm package pyright;
-// the actual LSP executable is pyright-langserver, and the pyright command-line tool is also exposed.
+// registry stores built-in language definitions in stable order. The six core servers ship as
+// native executables: go-install, an official GitHub Release, or an official npm platform package
+// that is downloaded as a tarball and extracted without npm or Node.js. The remaining servers are
+// Node-based and installed through npm into isolated prefixes.
 var registry = []Definition{
 	{
 		ID: "go", Name: "Go", Description: "official gopls Go language server",
@@ -110,22 +131,30 @@ var registry = []Definition{
 		Binaries: []string{"gopls"}, Requirements: []string{"Go toolchain"},
 	},
 	{
-		ID: "typescript", Name: "TypeScript / JavaScript", Description: "TypeScript and JavaScript language server (isolated install of the typescript dependency)",
-		Binary: "typescript-language-server", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"typescript-language-server", "typescript"},
-		Binaries: []string{"typescript-language-server"}, Requirements: []string{"Node.js", "npm"},
+		ID: "typescript", Name: "TypeScript / JavaScript", Description: "official TypeScript native language server (tsc --lsp --stdio, pull diagnostics)",
+		Binary: "tsc", DefaultArgs: []string{"--lsp", "--stdio"}, Method: MethodNPMPackage,
+		NativePackages: map[string]string{
+			"darwin/arm64": "@typescript/typescript-darwin-arm64@7.1.2",
+			"darwin/amd64": "@typescript/typescript-darwin-x64@7.1.2",
+			"linux/amd64":  "@typescript/typescript-linux-x64@7.1.2",
+			"linux/arm64":  "@typescript/typescript-linux-arm64@7.1.2",
+		},
+		Entry: "lib/tsc", Binaries: []string{"tsc"}, ManagedOnly: true,
+		LegacyBinaries: []string{"typescript-language-server"},
+		Requirements:   []string{"Network access (downloads the official TypeScript platform package)"},
 	},
 	{
 		ID: "php", Name: "PHP", Description: "Intelephense PHP language server",
 		Binary: "intelephense", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"intelephense"}, Binaries: []string{"intelephense"},
+		Packages: []string{"intelephense@1.18.5"}, Binaries: []string{"intelephense"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
-		ID: "python", Name: "Python (Pyright)", Description: "Pyright language server (npm package pyright)",
-		Binary: "pyright-langserver", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"pyright"}, Binaries: []string{"pyright", "pyright-langserver"},
-		Requirements: []string{"Node.js", "npm"},
+		ID: "python", Name: "Python (ty)", Description: "Astral ty Python type checker and language server",
+		Binary: "ty", DefaultArgs: []string{"server"}, Method: MethodGitHubRelease,
+		Repo: "astral-sh/ty", Binaries: []string{"ty"},
+		LegacyBinaries: []string{"pyright", "pyright-langserver"},
+		Requirements:   []string{"Network access (downloads from GitHub)"},
 	},
 	{
 		ID: "rust", Name: "Rust", Description: "official rust-analyzer GitHub Releases binary",
@@ -134,86 +163,87 @@ var registry = []Definition{
 		Requirements: []string{"Network access (downloads from GitHub)"},
 	},
 	{
-		ID: "cpp", Name: "C / C++", Description: "official clangd distribution; on arm64 uses Xcode CLT, Homebrew, or system package manager fallback",
+		ID: "cpp", Name: "C / C++", Description: "official clangd distribution",
 		Binary: "clangd", Method: MethodGitHubRelease,
 		Repo: "clangd/clangd", Binaries: []string{"clangd"},
-		Requirements: []string{"Network access; on arm64 fallback requires Xcode CLT, Homebrew, or a Linux package manager"},
+		Requirements: []string{"Network access; Linux arm64 uses system clangd because official archives are x86_64"},
 	},
 	{
 		ID: "lua", Name: "Lua", Description: "official LuaLS Lua language server full distribution",
 		Binary: "lua-language-server", Method: MethodGitHubRelease,
 		Repo: "LuaLS/lua-language-server", Binaries: []string{"lua-language-server"},
 		Requirements: []string{"Network access (downloads from GitHub)"},
-	}, {
+	},
+	{
 		ID: "bash", Name: "Bash / Shell", Description: "Bash Language Server for shell scripts",
 		Binary: "bash-language-server", DefaultArgs: []string{"start"}, Method: MethodNPM,
-		Packages: []string{"bash-language-server"}, Binaries: []string{"bash-language-server"},
+		Packages: []string{"bash-language-server@5.8.1"}, Binaries: []string{"bash-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "yaml", Name: "YAML", Description: "YAML Language Server",
 		Binary: "yaml-language-server", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"yaml-language-server"}, Binaries: []string{"yaml-language-server"},
+		Packages: []string{"yaml-language-server@2.0.0"}, Binaries: []string{"yaml-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "json", Name: "JSON", Description: "VS Code JSON language server for JSON and JSONC",
 		Binary: "vscode-json-language-server", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"vscode-langservers-extracted"}, Binaries: []string{"vscode-json-language-server"},
+		Packages: []string{"vscode-langservers-extracted@4.10.0"}, Binaries: []string{"vscode-json-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "html", Name: "HTML", Description: "VS Code HTML language server",
 		Binary: "vscode-html-language-server", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"vscode-langservers-extracted"}, Binaries: []string{"vscode-html-language-server"},
+		Packages: []string{"vscode-langservers-extracted@4.10.0"}, Binaries: []string{"vscode-html-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "css", Name: "CSS / SCSS / LESS", Description: "VS Code CSS language server",
 		Binary: "vscode-css-language-server", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"vscode-langservers-extracted"}, Binaries: []string{"vscode-css-language-server"},
+		Packages: []string{"vscode-langservers-extracted@4.10.0"}, Binaries: []string{"vscode-css-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "markdown", Name: "Markdown", Description: "VS Code Markdown language server",
 		Binary: "vscode-markdown-language-server", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"vscode-langservers-extracted"}, Binaries: []string{"vscode-markdown-language-server"},
+		Packages: []string{"vscode-langservers-extracted@4.10.0"}, Binaries: []string{"vscode-markdown-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "dockerfile", Name: "Dockerfile", Description: "Dockerfile language server",
 		Binary: "docker-langserver", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"dockerfile-language-server-nodejs"}, Binaries: []string{"docker-langserver"},
+		Packages: []string{"dockerfile-language-server-nodejs@0.15.0"}, Binaries: []string{"docker-langserver"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "vue", Name: "Vue", Description: "Vue Language Server (Volar)",
 		Binary: "vue-language-server", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"@vue/language-server"}, Binaries: []string{"vue-language-server"},
+		Packages: []string{"@vue/language-server@3.4.5"}, Binaries: []string{"vue-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "svelte", Name: "Svelte", Description: "Svelte Language Server",
 		Binary: "svelteserver", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"svelte-language-server"}, Binaries: []string{"svelteserver"},
+		Packages: []string{"svelte-language-server@0.19.3"}, Binaries: []string{"svelteserver"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "graphql", Name: "GraphQL", Description: "GraphQL Language Server",
 		Binary: "graphql-lsp", DefaultArgs: []string{"server", "-m", "stream"}, Method: MethodNPM,
-		Packages: []string{"graphql-language-service-cli"}, Binaries: []string{"graphql-lsp"},
+		Packages: []string{"graphql-language-service-cli@5.0.0"}, Binaries: []string{"graphql-lsp"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "prisma", Name: "Prisma", Description: "Prisma Language Server",
 		Binary: "prisma-language-server", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"@prisma/language-server"}, Binaries: []string{"prisma-language-server"},
+		Packages: []string{"@prisma/language-server@31.13.0"}, Binaries: []string{"prisma-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
 		ID: "vim", Name: "Vimscript", Description: "Vim Language Server",
 		Binary: "vim-language-server", DefaultArgs: []string{"--stdio"}, Method: MethodNPM,
-		Packages: []string{"vim-language-server"}, Binaries: []string{"vim-language-server"},
+		Packages: []string{"vim-language-server@2.3.1"}, Binaries: []string{"vim-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 	{
@@ -221,7 +251,7 @@ var registry = []Definition{
 		Binary: "sql-language-server", DefaultArgs: []string{"up", "--method", "stdio"}, Method: MethodNPM,
 		// sql-language-server 1.7.1 requires vscode-languageserver-protocol/lib/common/protocol,
 		// which the 3.18+ exports map no longer exposes. Pin the last compatible release.
-		Packages: []string{"sql-language-server", "vscode-languageserver-protocol@3.17.5"}, Binaries: []string{"sql-language-server"},
+		Packages: []string{"sql-language-server@1.7.1", "vscode-languageserver-protocol@3.17.5"}, Binaries: []string{"sql-language-server"},
 		Requirements: []string{"Node.js", "npm"},
 	},
 }
@@ -255,6 +285,19 @@ var languageAliases = map[string]string{
 	"vimscript":     "vim",
 }
 
+// languageAliasIndex lists the accepted aliases for each canonical language. Clients use it to
+// map their editor language identifiers to an agent language without hardcoding the mapping.
+var languageAliasIndex = func() map[string][]string {
+	index := make(map[string][]string)
+	for alias, canonical := range languageAliases {
+		index[canonical] = append(index[canonical], alias)
+	}
+	for canonical := range index {
+		sort.Strings(index[canonical])
+	}
+	return index
+}()
+
 var registryIndex = func() map[string]int {
 	index := make(map[string]int, len(registry))
 	for i, def := range registry {
@@ -269,6 +312,14 @@ func cloneDefinition(def Definition) Definition {
 	def.Packages = append([]string(nil), def.Packages...)
 	def.Binaries = append([]string(nil), def.Binaries...)
 	def.Requirements = append([]string(nil), def.Requirements...)
+	def.LegacyBinaries = append([]string(nil), def.LegacyBinaries...)
+	if def.NativePackages != nil {
+		packages := make(map[string]string, len(def.NativePackages))
+		for platform, spec := range def.NativePackages {
+			packages[platform] = spec
+		}
+		def.NativePackages = packages
+	}
 	return def
 }
 
@@ -329,6 +380,7 @@ type UninstallResult struct {
 // LanguageStatus summarizes a language's managed state and final resolution result, for lsp list and doctor.
 type LanguageStatus struct {
 	Language     string   `json:"language"`
+	Aliases      []string `json:"aliases,omitempty"`
 	Name         string   `json:"name"`
 	Description  string   `json:"description"`
 	Binary       string   `json:"binary"`
@@ -459,6 +511,8 @@ func (in *Installer) Install(ctx context.Context, language string, callback func
 		err = in.installGo(ctx, def, emit)
 	case MethodNPM:
 		err = in.installNPM(ctx, def, emit)
+	case MethodNPMPackage:
+		err = in.installNPMPackage(ctx, def, emit)
 	case MethodGitHubRelease:
 		err = in.installRelease(ctx, def, emit)
 	default:
@@ -471,6 +525,7 @@ func (in *Installer) Install(ctx context.Context, language string, callback func
 		fail(err)
 		return InstallResult{}, err
 	}
+	in.removeLegacyContent(def)
 	finish("Installation complete")
 	primary, _ := in.managedBinaryPath(def)
 	return InstallResult{
@@ -533,8 +588,8 @@ func (in *Installer) installGo(ctx context.Context, def Definition, emit func(in
 	return nil
 }
 
-// installNPM isolates the installation in a temporary directory using npm install --prefix, then replaces
-// the official prefix directory as a whole after success, so a failed update does not destroy the old version.
+// installNPM installs a Node-based language server into an isolated npm prefix. The prefix is
+// staged first and becomes visible only after the whole install succeeds.
 func (in *Installer) installNPM(ctx context.Context, def Definition, emit func(int, string)) error {
 	npmPath, err := in.requireTool(ctx, "npm")
 	if err != nil {
@@ -597,6 +652,218 @@ func (in *Installer) installNPM(ctx context.Context, def Definition, emit func(i
 	return nil
 }
 
+// installNPMPackage downloads the official platform package from the npm registry and extracts
+// its standalone executable. npm and Node.js are not involved: the registry only hosts the
+// tarball. The tarball is verified against npm's integrity value before anything is extracted.
+func (in *Installer) installNPMPackage(ctx context.Context, def Definition, emit func(int, string)) error {
+	platform := runtime.GOOS + "/" + runtime.GOARCH
+	spec, ok := def.NativePackages[platform]
+	if !ok {
+		return newLSPError(CodeUnsupportedTarget, "%s is not available for %s", def.Name, platform)
+	}
+	name, version, err := splitPackageSpec(spec)
+	if err != nil {
+		return newLSPError(CodeInstallFailed, "Invalid package specification for %s: %v", def.ID, err)
+	}
+	if strings.TrimSpace(def.Entry) == "" {
+		return newLSPError(CodeInstallFailed, "%s has no executable entry path", def.ID)
+	}
+	emit(5, "Resolving "+name+"@"+version)
+	metadataCtx, cancelMetadata := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelMetadata()
+	metadata, err := fetchNPMPackageMetadata(metadataCtx, in.httpClient, name, version)
+	if err != nil {
+		return newLSPError(CodeDownloadFailed, "Failed to resolve %s@%s: %v", name, version, err)
+	}
+	tarballURL, parseErr := url.Parse(metadata.Dist.Tarball)
+	if parseErr != nil || tarballURL.Scheme != "https" {
+		return newLSPError(CodeDownloadFailed, "Registry returned an insecure tarball URL for %s@%s", name, version)
+	}
+	emit(8, "Latest package: "+name+"@"+version)
+	downloadDir, err := os.MkdirTemp(in.tmpDir, "npm-package-download-*")
+	if err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to create download directory: %v", err)
+	}
+	defer os.RemoveAll(downloadDir)
+	downloaded, err := in.downloadFirst(ctx, []string{metadata.Dist.Tarball}, downloadDir, 10, 70, emit)
+	if err != nil {
+		return err
+	}
+	emit(72, "Verifying package integrity")
+	if err := verifyFileIntegrity(downloaded, metadata.Dist.Integrity, metadata.Dist.Shasum); err != nil {
+		return newLSPError(CodeDownloadFailed, "Integrity check failed for %s@%s: %v", name, version, err)
+	}
+	emit(76, "Extracting "+name)
+	staged, err := os.MkdirTemp(in.tmpDir, def.ID+"-stage-*")
+	if err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to create extraction directory: %v", err)
+	}
+	defer os.RemoveAll(staged)
+	if err := extractTarGz(downloaded, staged); err != nil {
+		return newLSPError(CodeUnsafeArchive, "Failed to extract %s: %v", name, err)
+	}
+	packageRoot := filepath.Join(staged, "package")
+	if info, statErr := os.Stat(packageRoot); statErr != nil || !info.IsDir() {
+		return newLSPError(CodeInstallFailed, "%s package has no package/ directory: %v", name, statErr)
+	}
+	entry := filepath.Join(packageRoot, filepath.FromSlash(def.Entry))
+	entryInfo, statErr := os.Stat(entry)
+	if statErr != nil || entryInfo.IsDir() {
+		return newLSPError(CodeInstallFailed, "%s package is missing executable %s: %v", name, def.Entry, statErr)
+	}
+	if chmodErr := os.Chmod(entry, 0o755); chmodErr != nil {
+		return newLSPError(CodeInstallFailed, "Failed to set executable permissions on %s: %v", def.Entry, chmodErr)
+	}
+	finalDir := filepath.Join(in.serversDir, def.ID)
+	if err := os.MkdirAll(in.serversDir, 0o755); err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to create servers directory: %v", err)
+	}
+	emit(85, "Moving native package to "+finalDir)
+	if err := replaceDir(packageRoot, finalDir); err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to replace native package directory: %v", err)
+	}
+	target := filepath.Join(finalDir, filepath.FromSlash(def.Entry))
+	if err := os.Chmod(target, 0o755); err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to set executable permissions on %s: %v", target, err)
+	}
+	emit(92, "Creating managed bin launch scripts")
+	for _, wrapperName := range def.Binaries {
+		if err := writeCommandWrapper(in.binDir, wrapperName, target); err != nil {
+			return newLSPError(CodeInstallFailed, "Failed to create %s launch script: %v", wrapperName, err)
+		}
+	}
+	emit(96, name+"@"+version+" installed")
+	return nil
+}
+
+// npmPackageMetadata is the subset of the npm registry document required to install a package.
+type npmPackageMetadata struct {
+	Dist struct {
+		Tarball   string `json:"tarball"`
+		Integrity string `json:"integrity"`
+		Shasum    string `json:"shasum"`
+	} `json:"dist"`
+}
+
+// splitPackageSpec separates an exact name@version package specification. The last '@' is the
+// separator so scoped packages such as @typescript/typescript-darwin-arm64@7.1.2 work.
+func splitPackageSpec(spec string) (name, version string, err error) {
+	trimmed := strings.TrimSpace(spec)
+	at := strings.LastIndex(trimmed, "@")
+	if at <= 0 || at == len(trimmed)-1 {
+		return "", "", fmt.Errorf("expected name@version, got %q", spec)
+	}
+	return trimmed[:at], trimmed[at+1:], nil
+}
+
+// npmPackageMetadataURL returns the npm registry document URL for an exact package version.
+func npmPackageMetadataURL(name, version string) string {
+	return "https://registry.npmjs.org/" + url.PathEscape(name) + "/" + url.PathEscape(version)
+}
+
+// fetchNPMPackageMetadata resolves the tarball location and integrity value for a package.
+func fetchNPMPackageMetadata(ctx context.Context, client *http.Client, name, version string) (npmPackageMetadata, error) {
+	var metadata npmPackageMetadata
+	requestURL := npmPackageMetadataURL(name, version)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	if err != nil {
+		return metadata, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "foxeditor-agent")
+	resp, err := client.Do(req)
+	if err != nil {
+		return metadata, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return metadata, &httpStatusError{Status: resp.StatusCode, URL: requestURL}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return metadata, err
+	}
+	if err := json.Unmarshal(body, &metadata); err != nil {
+		return metadata, err
+	}
+	if strings.TrimSpace(metadata.Dist.Tarball) == "" {
+		return metadata, errors.New("registry response has no tarball URL")
+	}
+	return metadata, nil
+}
+
+// verifyFileIntegrity verifies a downloaded package against npm's integrity value. The sha512
+// entry is preferred and the legacy sha1 shasum is only used when integrity is absent.
+func verifyFileIntegrity(path, integrity, shasum string) error {
+	for _, value := range strings.Fields(integrity) {
+		algorithm, encoded, ok := strings.Cut(value, "-")
+		if !ok {
+			continue
+		}
+		var digest hash.Hash
+		switch algorithm {
+		case "sha512":
+			digest = sha512.New()
+		case "sha256":
+			digest = sha256.New()
+		case "sha1":
+			digest = sha1.New()
+		default:
+			continue
+		}
+		expected, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return fmt.Errorf("invalid %s integrity value: %w", algorithm, err)
+		}
+		actual, err := hashFile(path, digest)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(actual, expected) {
+			return fmt.Errorf("%s integrity mismatch", algorithm)
+		}
+		return nil
+	}
+	if shasum = strings.TrimSpace(shasum); shasum != "" {
+		actual, err := hashFile(path, sha1.New())
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(fmt.Sprintf("%x", actual), shasum) {
+			return errors.New("sha1 shasum mismatch")
+		}
+		return nil
+	}
+	return errors.New("package has no supported integrity value")
+}
+
+// hashFile hashes a file with the supplied digest.
+func hashFile(path string, digest hash.Hash) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if _, err := io.Copy(digest, file); err != nil {
+		return nil, err
+	}
+	return digest.Sum(nil), nil
+}
+
+// removeLegacyContent deletes launch scripts and npm prefixes written by earlier releases. The
+// agent owns the managed directories, so a failure here must not invalidate a successful install.
+func (in *Installer) removeLegacyContent(def Definition) {
+	for _, name := range def.LegacyBinaries {
+		_ = os.Remove(filepath.Join(in.binDir, name))
+	}
+	if def.Method != MethodNPM {
+		// A non-npm definition has no current npm prefix; any directory with this
+		// language id is left over from an earlier npm-based install.
+		_ = os.RemoveAll(filepath.Join(in.npmDir, def.ID))
+	}
+}
+
 // installRelease selects the official release package or platform fallback per language.
 func (in *Installer) installRelease(ctx context.Context, def Definition, emit func(int, string)) error {
 	switch def.ID {
@@ -606,6 +873,8 @@ func (in *Installer) installRelease(ctx context.Context, def Definition, emit fu
 		return in.installLua(ctx, def, emit)
 	case "cpp":
 		return in.installClangd(ctx, def, emit)
+	case "python":
+		return in.installTy(ctx, def, emit)
 	default:
 		return newLSPError(CodeUnsupportedTarget, "Language %s has no available GitHub Release installation rule", def.ID)
 	}
@@ -717,6 +986,100 @@ func (in *Installer) installRust(ctx context.Context, def Definition, emit func(
 	return nil
 }
 
+// tyTargetTriple returns the Astral ty release triple for GOOS/GOARCH.
+func tyTargetTriple(goos, goarch string) (string, error) {
+	switch goos + "/" + goarch {
+	case "darwin/arm64":
+		return "aarch64-apple-darwin", nil
+	case "darwin/amd64":
+		return "x86_64-apple-darwin", nil
+	case "linux/amd64":
+		return "x86_64-unknown-linux-gnu", nil
+	case "linux/arm64":
+		return "aarch64-unknown-linux-gnu", nil
+	default:
+		return "", newLSPError(CodeUnsupportedTarget, "ty does not support %s/%s", goos, goarch)
+	}
+}
+
+// tyAssetNames returns candidate asset names for the ty release.
+func tyAssetNames(triple string) []string {
+	return []string{
+		"ty-" + triple + ".tar.gz",
+		"ty-" + triple + ".zip",
+	}
+}
+
+// installTy downloads the official Astral ty binary. The full distribution is preserved because
+// the binary sits next to its release metadata.
+func (in *Installer) installTy(ctx context.Context, def Definition, emit func(int, string)) error {
+	triple, err := tyTargetTriple(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+	emit(5, "Target platform: "+runtime.GOOS+"/"+runtime.GOARCH+" ("+triple+")")
+	tag, assets, err := latestGitHubRelease(ctx, def.Repo)
+	if err != nil {
+		return newLSPError(CodeDownloadFailed, "Failed to resolve latest ty version: %v", err)
+	}
+	emit(8, "Latest ty version: "+tag)
+	names := tyAssetNames(triple)
+	urls := releaseURLs(def.Repo, tag, assets, names)
+	if len(urls) == 0 {
+		return newLSPError(CodeUnsupportedTarget, "ty release %s has no asset matching %s", tag, triple)
+	}
+	downloadDir, err := os.MkdirTemp(in.tmpDir, "ty-download-*")
+	if err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to create download directory: %v", err)
+	}
+	defer os.RemoveAll(downloadDir)
+	downloaded, err := in.downloadFirst(ctx, urls, downloadDir, 10, 80, emit)
+	if err != nil {
+		return err
+	}
+	emit(82, "Extracting ty distribution")
+	staged, err := os.MkdirTemp(in.tmpDir, "ty-stage-*")
+	if err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to create extraction directory: %v", err)
+	}
+	cleanupStage := true
+	defer func() {
+		if cleanupStage {
+			_ = os.RemoveAll(staged)
+		}
+	}()
+	if strings.HasSuffix(downloaded, ".zip") {
+		err = extractZip(downloaded, staged)
+	} else {
+		err = extractTarGz(downloaded, staged)
+	}
+	if err != nil {
+		return newLSPError(CodeUnsafeArchive, "Failed to extract ty: %v", err)
+	}
+	rel, err := findFile(staged, def.Binary)
+	if err != nil {
+		return newLSPError(CodeInstallFailed, "ty release package is missing %s: %v", def.Binary, err)
+	}
+	finalDir := filepath.Join(in.serversDir, def.ID)
+	if err := os.MkdirAll(in.serversDir, 0o755); err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to create servers directory: %v", err)
+	}
+	if err := replaceDir(staged, finalDir); err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to replace ty directory: %v", err)
+	}
+	cleanupStage = false
+	target := filepath.Join(finalDir, rel)
+	if err := os.Chmod(target, 0o755); err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to set ty executable permissions: %v", err)
+	}
+	emit(92, "Creating managed bin launch scripts")
+	if err := writeCommandWrapper(in.binDir, def.Binary, target); err != nil {
+		return newLSPError(CodeInstallFailed, "Failed to create ty launch script: %v", err)
+	}
+	emit(96, "ty "+tag+" installed")
+	return nil
+}
+
 // luaPlatform returns the platform tag used by the LuaLS release.
 func luaPlatform(goos, goarch string) (string, error) {
 	switch goos + "/" + goarch {
@@ -808,8 +1171,9 @@ func (in *Installer) installLua(ctx context.Context, def Definition, emit func(i
 	return nil
 }
 
-// clangdAssetNames returns candidate names for the official clangd release. The official build is currently x86_64 only;
-// arm64 falls back to system toolchains in installClangd.
+// clangdAssetNames returns candidate names for the official clangd release. The macOS archive is
+// a universal binary; the Linux archive is currently x86_64 only, so Linux arm64 uses a system
+// package instead.
 func clangdAssetNames(tag, goos string) []string {
 	prefix := "clangd-linux-"
 	if goos == "darwin" {
@@ -823,14 +1187,14 @@ func clangdAssetNames(tag, goos string) []string {
 	return names
 }
 
-// installClangd downloads the official distribution on amd64 and uses platform-provided clangd
-// from Xcode CLT / Homebrew / system package managers on arm64.
+// installClangd downloads the official distribution on macOS (universal) and Linux x86_64. Linux
+// arm64 has no official archive and uses an existing system clangd or the system package manager.
 func (in *Installer) installClangd(ctx context.Context, def Definition, emit func(int, string)) error {
-	if runtime.GOARCH == "arm64" {
-		return in.installClangdARM64(ctx, def, emit)
-	}
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return newLSPError(CodeUnsupportedTarget, "clangd does not support %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+		return in.installClangdLinuxARM64(ctx, def, emit)
 	}
 	emit(5, "Resolving latest clangd version")
 	tag, assets, err := latestGitHubRelease(ctx, def.Repo)
@@ -890,42 +1254,10 @@ func (in *Installer) installClangd(ctx context.Context, def Definition, emit fun
 	return nil
 }
 
-// installClangdARM64 handles the case where there is no official arm64 build.
-// macOS: prefer clangd bundled with Xcode CLT, then Homebrew llvm.
-// Linux: prefer existing system clangd, then install via apt/dnf/yum/pacman.
-func (in *Installer) installClangdARM64(ctx context.Context, def Definition, emit func(int, string)) error {
-	if runtime.GOOS == "darwin" {
-		emit(10, "No official clangd release for arm64; checking Xcode Command Line Tools")
-		target, err := in.findXcodeClangd(ctx)
-		if err == nil && shellenv.IsExecutable(target) {
-			return in.wrapExternalClangd(def, target, emit)
-		}
-		emit(20, "No Xcode CLT clangd found; checking Homebrew llvm")
-		if _, err := in.requireTool(ctx, "brew"); err != nil {
-			return newLSPError(CodeMissingToolchain,
-				"arm64 is missing clangd: install Xcode Command Line Tools (xcode-select --install) or Homebrew (brew install llvm)")
-		}
-		prefix, prefixErr := in.brewLLVMPrefix(ctx)
-		target = filepath.Join(prefix, "bin", "clangd")
-		if prefixErr != nil || !shellenv.IsExecutable(target) {
-			emit(30, "Running brew install llvm (may take several minutes)")
-			env := in.environment(ctx)
-			_, runErr := runStreamingCommand(ctx, mustToolPath(ctx, in, "brew"), []string{"install", "llvm"}, in.tmpDir, env, func(line string) {
-				emit(50, "brew: "+line)
-			})
-			if runErr != nil {
-				return newLSPError(CodeInstallFailed, "brew install llvm failed: %v", runErr)
-			}
-			prefix, prefixErr = in.brewLLVMPrefix(ctx)
-			target = filepath.Join(prefix, "bin", "clangd")
-			if prefixErr != nil || !shellenv.IsExecutable(target) {
-				return newLSPError(CodeInstallFailed, "Homebrew llvm installed but %s was not found", target)
-			}
-		}
-		return in.wrapExternalClangd(def, target, emit)
-	}
-
-	// Linux arm64: first check whether the system already has it, then try common package managers.
+// installClangdLinuxARM64 prefers an existing system clangd and then installs the distribution
+// package via apt-get/dnf/yum/pacman when available.
+func (in *Installer) installClangdLinuxARM64(ctx context.Context, def Definition, emit func(int, string)) error {
+	// First check whether the system already has it, then try common package managers.
 	if target, err := in.requireTool(ctx, "clangd"); err == nil {
 		return in.wrapExternalClangd(def, target, emit)
 	}
@@ -963,44 +1295,6 @@ func (in *Installer) installClangdARM64(ctx context.Context, def Definition, emi
 		return in.wrapExternalClangd(def, target, emit)
 	}
 	return newLSPError(CodeInstallFailed, "%s installation complete but clangd executable not found", manager)
-}
-
-// findXcodeClangd locates clangd from Xcode Command Line Tools via xcrun.
-func (in *Installer) findXcodeClangd(ctx context.Context) (string, error) {
-	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	command := exec.CommandContext(queryCtx, "xcrun", "--find", "clangd")
-	command.Env = in.environment(ctx)
-	out, err := command.Output()
-	if err != nil {
-		return "", err
-	}
-	target := strings.TrimSpace(string(out))
-	if target == "" {
-		return "", errors.New("xcrun returned no path")
-	}
-	return target, nil
-}
-
-// brewLLVMPrefix queries the Homebrew llvm installation prefix.
-func (in *Installer) brewLLVMPrefix(ctx context.Context) (string, error) {
-	brew, err := in.requireTool(ctx, "brew")
-	if err != nil {
-		return "", err
-	}
-	queryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	command := exec.CommandContext(queryCtx, brew, "--prefix", "llvm")
-	command.Env = in.environment(ctx)
-	out, err := command.Output()
-	if err != nil {
-		return "", err
-	}
-	prefix := strings.TrimSpace(string(out))
-	if prefix == "" {
-		return "", errors.New("brew returned no llvm path")
-	}
-	return prefix, nil
 }
 
 // mustToolPath tries to locate a tool and returns an empty string on failure. Callers usually already verified
@@ -1756,8 +2050,6 @@ func (in *Installer) requireTool(ctx context.Context, name string) (string, erro
 			hint = "install Go 1.26 or newer first"
 		case "npm", "node":
 			hint = "install Node.js (includes npm) first"
-		case "brew":
-			hint = "install Homebrew first, or install Xcode Command Line Tools"
 		case "sudo":
 			hint = "run as root or install sudo"
 		default:
@@ -1769,7 +2061,7 @@ func (in *Installer) requireTool(ctx context.Context, name string) (string, erro
 }
 
 // runStreamingCommand runs an installer subcommand and reports output line by line. On cancellation the whole process group is
-// terminated immediately, avoiding leftover npm/go child processes.
+// terminated immediately, avoiding leftover toolchain child processes.
 func runStreamingCommand(ctx context.Context, path string, args []string, dir string, env []string, onLine func(string)) (string, error) {
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir = dir
@@ -1883,6 +2175,7 @@ func (in *Installer) Status(ctx context.Context, resolver *Resolver, language st
 	}
 	status := LanguageStatus{
 		Language:     def.ID,
+		Aliases:      append([]string(nil), languageAliasIndex[def.ID]...),
 		Name:         def.Name,
 		Description:  def.Description,
 		Binary:       def.Binary,
@@ -1927,7 +2220,8 @@ func (in *Installer) Uninstall(language string) (UninstallResult, error) {
 		return UninstallResult{}, newLSPError(CodeInvalidLanguage, "Unsupported language: %q", language)
 	}
 	var removedAt []string
-	for _, name := range def.Binaries {
+	binaries := append(append([]string(nil), def.Binaries...), def.LegacyBinaries...)
+	for _, name := range binaries {
 		path := filepath.Join(in.binDir, name)
 		if _, err := os.Lstat(path); err == nil {
 			if err := os.Remove(path); err != nil {

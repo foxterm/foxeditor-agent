@@ -2450,6 +2450,25 @@ func (z *InstallerLanguage) DecodeMsg(dc *msgp.Reader) (err error) {
 				err = msgp.WrapError(err, "Language")
 				return
 			}
+		case "Aliases":
+			var zb0002 uint32
+			zb0002, err = dc.ReadArrayHeader()
+			if err != nil {
+				err = msgp.WrapError(err, "Aliases")
+				return
+			}
+			if cap(z.Aliases) >= int(zb0002) {
+				z.Aliases = (z.Aliases)[:zb0002]
+			} else {
+				z.Aliases = make([]string, zb0002)
+			}
+			for za0001 := range z.Aliases {
+				z.Aliases[za0001], err = dc.ReadString()
+				if err != nil {
+					err = msgp.WrapError(err, "Aliases", za0001)
+					return
+				}
+			}
 		case "Name":
 			z.Name, err = dc.ReadString()
 			if err != nil {
@@ -2499,40 +2518,40 @@ func (z *InstallerLanguage) DecodeMsg(dc *msgp.Reader) (err error) {
 				return
 			}
 		case "DefaultArgs":
-			var zb0002 uint32
-			zb0002, err = dc.ReadArrayHeader()
+			var zb0003 uint32
+			zb0003, err = dc.ReadArrayHeader()
 			if err != nil {
 				err = msgp.WrapError(err, "DefaultArgs")
 				return
 			}
-			if cap(z.DefaultArgs) >= int(zb0002) {
-				z.DefaultArgs = (z.DefaultArgs)[:zb0002]
+			if cap(z.DefaultArgs) >= int(zb0003) {
+				z.DefaultArgs = (z.DefaultArgs)[:zb0003]
 			} else {
-				z.DefaultArgs = make([]string, zb0002)
+				z.DefaultArgs = make([]string, zb0003)
 			}
-			for za0001 := range z.DefaultArgs {
-				z.DefaultArgs[za0001], err = dc.ReadString()
+			for za0002 := range z.DefaultArgs {
+				z.DefaultArgs[za0002], err = dc.ReadString()
 				if err != nil {
-					err = msgp.WrapError(err, "DefaultArgs", za0001)
+					err = msgp.WrapError(err, "DefaultArgs", za0002)
 					return
 				}
 			}
 		case "Requirements":
-			var zb0003 uint32
-			zb0003, err = dc.ReadArrayHeader()
+			var zb0004 uint32
+			zb0004, err = dc.ReadArrayHeader()
 			if err != nil {
 				err = msgp.WrapError(err, "Requirements")
 				return
 			}
-			if cap(z.Requirements) >= int(zb0003) {
-				z.Requirements = (z.Requirements)[:zb0003]
+			if cap(z.Requirements) >= int(zb0004) {
+				z.Requirements = (z.Requirements)[:zb0004]
 			} else {
-				z.Requirements = make([]string, zb0003)
+				z.Requirements = make([]string, zb0004)
 			}
-			for za0002 := range z.Requirements {
-				z.Requirements[za0002], err = dc.ReadString()
+			for za0003 := range z.Requirements {
+				z.Requirements[za0003], err = dc.ReadString()
 				if err != nil {
-					err = msgp.WrapError(err, "Requirements", za0002)
+					err = msgp.WrapError(err, "Requirements", za0003)
 					return
 				}
 			}
@@ -2555,9 +2574,9 @@ func (z *InstallerLanguage) DecodeMsg(dc *msgp.Reader) (err error) {
 
 // EncodeMsg implements msgp.Encodable
 func (z *InstallerLanguage) EncodeMsg(en *msgp.Writer) (err error) {
-	// map header, size 12
+	// map header, size 13
 	// write "Language"
-	err = en.Append(0x8c, 0xa8, 0x4c, 0x61, 0x6e, 0x67, 0x75, 0x61, 0x67, 0x65)
+	err = en.Append(0x8d, 0xa8, 0x4c, 0x61, 0x6e, 0x67, 0x75, 0x61, 0x67, 0x65)
 	if err != nil {
 		return
 	}
@@ -2565,6 +2584,23 @@ func (z *InstallerLanguage) EncodeMsg(en *msgp.Writer) (err error) {
 	if err != nil {
 		err = msgp.WrapError(err, "Language")
 		return
+	}
+	// write "Aliases"
+	err = en.Append(0xa7, 0x41, 0x6c, 0x69, 0x61, 0x73, 0x65, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteArrayHeader(uint32(len(z.Aliases)))
+	if err != nil {
+		err = msgp.WrapError(err, "Aliases")
+		return
+	}
+	for za0001 := range z.Aliases {
+		err = en.WriteString(z.Aliases[za0001])
+		if err != nil {
+			err = msgp.WrapError(err, "Aliases", za0001)
+			return
+		}
 	}
 	// write "Name"
 	err = en.Append(0xa4, 0x4e, 0x61, 0x6d, 0x65)
@@ -2656,10 +2692,10 @@ func (z *InstallerLanguage) EncodeMsg(en *msgp.Writer) (err error) {
 		err = msgp.WrapError(err, "DefaultArgs")
 		return
 	}
-	for za0001 := range z.DefaultArgs {
-		err = en.WriteString(z.DefaultArgs[za0001])
+	for za0002 := range z.DefaultArgs {
+		err = en.WriteString(z.DefaultArgs[za0002])
 		if err != nil {
-			err = msgp.WrapError(err, "DefaultArgs", za0001)
+			err = msgp.WrapError(err, "DefaultArgs", za0002)
 			return
 		}
 	}
@@ -2673,10 +2709,10 @@ func (z *InstallerLanguage) EncodeMsg(en *msgp.Writer) (err error) {
 		err = msgp.WrapError(err, "Requirements")
 		return
 	}
-	for za0002 := range z.Requirements {
-		err = en.WriteString(z.Requirements[za0002])
+	for za0003 := range z.Requirements {
+		err = en.WriteString(z.Requirements[za0003])
 		if err != nil {
-			err = msgp.WrapError(err, "Requirements", za0002)
+			err = msgp.WrapError(err, "Requirements", za0003)
 			return
 		}
 	}
@@ -2696,10 +2732,16 @@ func (z *InstallerLanguage) EncodeMsg(en *msgp.Writer) (err error) {
 // MarshalMsg implements msgp.Marshaler
 func (z *InstallerLanguage) MarshalMsg(b []byte) (o []byte, err error) {
 	o = msgp.Require(b, z.Msgsize())
-	// map header, size 12
+	// map header, size 13
 	// string "Language"
-	o = append(o, 0x8c, 0xa8, 0x4c, 0x61, 0x6e, 0x67, 0x75, 0x61, 0x67, 0x65)
+	o = append(o, 0x8d, 0xa8, 0x4c, 0x61, 0x6e, 0x67, 0x75, 0x61, 0x67, 0x65)
 	o = msgp.AppendString(o, z.Language)
+	// string "Aliases"
+	o = append(o, 0xa7, 0x41, 0x6c, 0x69, 0x61, 0x73, 0x65, 0x73)
+	o = msgp.AppendArrayHeader(o, uint32(len(z.Aliases)))
+	for za0001 := range z.Aliases {
+		o = msgp.AppendString(o, z.Aliases[za0001])
+	}
 	// string "Name"
 	o = append(o, 0xa4, 0x4e, 0x61, 0x6d, 0x65)
 	o = msgp.AppendString(o, z.Name)
@@ -2727,14 +2769,14 @@ func (z *InstallerLanguage) MarshalMsg(b []byte) (o []byte, err error) {
 	// string "DefaultArgs"
 	o = append(o, 0xab, 0x44, 0x65, 0x66, 0x61, 0x75, 0x6c, 0x74, 0x41, 0x72, 0x67, 0x73)
 	o = msgp.AppendArrayHeader(o, uint32(len(z.DefaultArgs)))
-	for za0001 := range z.DefaultArgs {
-		o = msgp.AppendString(o, z.DefaultArgs[za0001])
+	for za0002 := range z.DefaultArgs {
+		o = msgp.AppendString(o, z.DefaultArgs[za0002])
 	}
 	// string "Requirements"
 	o = append(o, 0xac, 0x52, 0x65, 0x71, 0x75, 0x69, 0x72, 0x65, 0x6d, 0x65, 0x6e, 0x74, 0x73)
 	o = msgp.AppendArrayHeader(o, uint32(len(z.Requirements)))
-	for za0002 := range z.Requirements {
-		o = msgp.AppendString(o, z.Requirements[za0002])
+	for za0003 := range z.Requirements {
+		o = msgp.AppendString(o, z.Requirements[za0003])
 	}
 	// string "Repo"
 	o = append(o, 0xa4, 0x52, 0x65, 0x70, 0x6f)
@@ -2765,6 +2807,25 @@ func (z *InstallerLanguage) UnmarshalMsg(bts []byte) (o []byte, err error) {
 			if err != nil {
 				err = msgp.WrapError(err, "Language")
 				return
+			}
+		case "Aliases":
+			var zb0002 uint32
+			zb0002, bts, err = msgp.ReadArrayHeaderBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "Aliases")
+				return
+			}
+			if cap(z.Aliases) >= int(zb0002) {
+				z.Aliases = (z.Aliases)[:zb0002]
+			} else {
+				z.Aliases = make([]string, zb0002)
+			}
+			for za0001 := range z.Aliases {
+				z.Aliases[za0001], bts, err = msgp.ReadStringBytes(bts)
+				if err != nil {
+					err = msgp.WrapError(err, "Aliases", za0001)
+					return
+				}
 			}
 		case "Name":
 			z.Name, bts, err = msgp.ReadStringBytes(bts)
@@ -2815,40 +2876,40 @@ func (z *InstallerLanguage) UnmarshalMsg(bts []byte) (o []byte, err error) {
 				return
 			}
 		case "DefaultArgs":
-			var zb0002 uint32
-			zb0002, bts, err = msgp.ReadArrayHeaderBytes(bts)
+			var zb0003 uint32
+			zb0003, bts, err = msgp.ReadArrayHeaderBytes(bts)
 			if err != nil {
 				err = msgp.WrapError(err, "DefaultArgs")
 				return
 			}
-			if cap(z.DefaultArgs) >= int(zb0002) {
-				z.DefaultArgs = (z.DefaultArgs)[:zb0002]
+			if cap(z.DefaultArgs) >= int(zb0003) {
+				z.DefaultArgs = (z.DefaultArgs)[:zb0003]
 			} else {
-				z.DefaultArgs = make([]string, zb0002)
+				z.DefaultArgs = make([]string, zb0003)
 			}
-			for za0001 := range z.DefaultArgs {
-				z.DefaultArgs[za0001], bts, err = msgp.ReadStringBytes(bts)
+			for za0002 := range z.DefaultArgs {
+				z.DefaultArgs[za0002], bts, err = msgp.ReadStringBytes(bts)
 				if err != nil {
-					err = msgp.WrapError(err, "DefaultArgs", za0001)
+					err = msgp.WrapError(err, "DefaultArgs", za0002)
 					return
 				}
 			}
 		case "Requirements":
-			var zb0003 uint32
-			zb0003, bts, err = msgp.ReadArrayHeaderBytes(bts)
+			var zb0004 uint32
+			zb0004, bts, err = msgp.ReadArrayHeaderBytes(bts)
 			if err != nil {
 				err = msgp.WrapError(err, "Requirements")
 				return
 			}
-			if cap(z.Requirements) >= int(zb0003) {
-				z.Requirements = (z.Requirements)[:zb0003]
+			if cap(z.Requirements) >= int(zb0004) {
+				z.Requirements = (z.Requirements)[:zb0004]
 			} else {
-				z.Requirements = make([]string, zb0003)
+				z.Requirements = make([]string, zb0004)
 			}
-			for za0002 := range z.Requirements {
-				z.Requirements[za0002], bts, err = msgp.ReadStringBytes(bts)
+			for za0003 := range z.Requirements {
+				z.Requirements[za0003], bts, err = msgp.ReadStringBytes(bts)
 				if err != nil {
-					err = msgp.WrapError(err, "Requirements", za0002)
+					err = msgp.WrapError(err, "Requirements", za0003)
 					return
 				}
 			}
@@ -2872,13 +2933,17 @@ func (z *InstallerLanguage) UnmarshalMsg(bts []byte) (o []byte, err error) {
 
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *InstallerLanguage) Msgsize() (s int) {
-	s = 1 + 9 + msgp.StringPrefixSize + len(z.Language) + 5 + msgp.StringPrefixSize + len(z.Name) + 12 + msgp.StringPrefixSize + len(z.Description) + 7 + msgp.StringPrefixSize + len(z.Binary) + 7 + msgp.StringPrefixSize + len(z.Method) + 10 + msgp.BoolSize + 10 + msgp.BoolSize + 7 + msgp.StringPrefixSize + len(z.Source) + 5 + msgp.StringPrefixSize + len(z.Path) + 12 + msgp.ArrayHeaderSize
-	for za0001 := range z.DefaultArgs {
-		s += msgp.StringPrefixSize + len(z.DefaultArgs[za0001])
+	s = 1 + 9 + msgp.StringPrefixSize + len(z.Language) + 8 + msgp.ArrayHeaderSize
+	for za0001 := range z.Aliases {
+		s += msgp.StringPrefixSize + len(z.Aliases[za0001])
+	}
+	s += 5 + msgp.StringPrefixSize + len(z.Name) + 12 + msgp.StringPrefixSize + len(z.Description) + 7 + msgp.StringPrefixSize + len(z.Binary) + 7 + msgp.StringPrefixSize + len(z.Method) + 10 + msgp.BoolSize + 10 + msgp.BoolSize + 7 + msgp.StringPrefixSize + len(z.Source) + 5 + msgp.StringPrefixSize + len(z.Path) + 12 + msgp.ArrayHeaderSize
+	for za0002 := range z.DefaultArgs {
+		s += msgp.StringPrefixSize + len(z.DefaultArgs[za0002])
 	}
 	s += 13 + msgp.ArrayHeaderSize
-	for za0002 := range z.Requirements {
-		s += msgp.StringPrefixSize + len(z.Requirements[za0002])
+	for za0003 := range z.Requirements {
+		s += msgp.StringPrefixSize + len(z.Requirements[za0003])
 	}
 	s += 5 + msgp.StringPrefixSize + len(z.Repo)
 	return
@@ -5638,6 +5703,634 @@ func (z *PingResult) UnmarshalMsg(bts []byte) (o []byte, err error) {
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z PingResult) Msgsize() (s int) {
 	s = 1 + 3 + msgp.BoolSize + 5 + msgp.TimeSize
+	return
+}
+
+// DecodeMsg implements msgp.Decodable
+func (z *RuntimeInfo) DecodeMsg(dc *msgp.Reader) (err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, err = dc.ReadMapHeader()
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, err = dc.ReadMapKeyPtr()
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "OK":
+			z.OK, err = dc.ReadBool()
+			if err != nil {
+				err = msgp.WrapError(err, "OK")
+				return
+			}
+		case "Timestamp":
+			z.Timestamp, err = dc.ReadTime()
+			if err != nil {
+				err = msgp.WrapError(err, "Timestamp")
+				return
+			}
+		case "PID":
+			z.PID, err = dc.ReadInt()
+			if err != nil {
+				err = msgp.WrapError(err, "PID")
+				return
+			}
+		case "StartedAt":
+			z.StartedAt, err = dc.ReadTime()
+			if err != nil {
+				err = msgp.WrapError(err, "StartedAt")
+				return
+			}
+		case "UptimeSeconds":
+			z.UptimeSeconds, err = dc.ReadInt64()
+			if err != nil {
+				err = msgp.WrapError(err, "UptimeSeconds")
+				return
+			}
+		case "GoVersion":
+			z.GoVersion, err = dc.ReadString()
+			if err != nil {
+				err = msgp.WrapError(err, "GoVersion")
+				return
+			}
+		case "Processors":
+			z.Processors, err = dc.ReadInt()
+			if err != nil {
+				err = msgp.WrapError(err, "Processors")
+				return
+			}
+		case "MaxProcs":
+			z.MaxProcs, err = dc.ReadInt()
+			if err != nil {
+				err = msgp.WrapError(err, "MaxProcs")
+				return
+			}
+		case "Goroutines":
+			z.Goroutines, err = dc.ReadInt()
+			if err != nil {
+				err = msgp.WrapError(err, "Goroutines")
+				return
+			}
+		case "GarbageCollections":
+			z.GarbageCollections, err = dc.ReadUint32()
+			if err != nil {
+				err = msgp.WrapError(err, "GarbageCollections")
+				return
+			}
+		case "HeapObjects":
+			z.HeapObjects, err = dc.ReadUint64()
+			if err != nil {
+				err = msgp.WrapError(err, "HeapObjects")
+				return
+			}
+		case "HeapAllocBytes":
+			z.HeapAllocBytes, err = dc.ReadUint64()
+			if err != nil {
+				err = msgp.WrapError(err, "HeapAllocBytes")
+				return
+			}
+		case "HeapInuseBytes":
+			z.HeapInuseBytes, err = dc.ReadUint64()
+			if err != nil {
+				err = msgp.WrapError(err, "HeapInuseBytes")
+				return
+			}
+		case "HeapSysBytes":
+			z.HeapSysBytes, err = dc.ReadUint64()
+			if err != nil {
+				err = msgp.WrapError(err, "HeapSysBytes")
+				return
+			}
+		case "StackInuseBytes":
+			z.StackInuseBytes, err = dc.ReadUint64()
+			if err != nil {
+				err = msgp.WrapError(err, "StackInuseBytes")
+				return
+			}
+		case "SysBytes":
+			z.SysBytes, err = dc.ReadUint64()
+			if err != nil {
+				err = msgp.WrapError(err, "SysBytes")
+				return
+			}
+		case "PeakRSSBytes":
+			z.PeakRSSBytes, err = dc.ReadUint64()
+			if err != nil {
+				err = msgp.WrapError(err, "PeakRSSBytes")
+				return
+			}
+		case "UserCPUSeconds":
+			z.UserCPUSeconds, err = dc.ReadFloat64()
+			if err != nil {
+				err = msgp.WrapError(err, "UserCPUSeconds")
+				return
+			}
+		case "SystemCPUSeconds":
+			z.SystemCPUSeconds, err = dc.ReadFloat64()
+			if err != nil {
+				err = msgp.WrapError(err, "SystemCPUSeconds")
+				return
+			}
+		case "ActiveConnections":
+			z.ActiveConnections, err = dc.ReadInt()
+			if err != nil {
+				err = msgp.WrapError(err, "ActiveConnections")
+				return
+			}
+		case "LanguageServers":
+			z.LanguageServers, err = dc.ReadInt()
+			if err != nil {
+				err = msgp.WrapError(err, "LanguageServers")
+				return
+			}
+		case "TerminalSessions":
+			z.TerminalSessions, err = dc.ReadInt()
+			if err != nil {
+				err = msgp.WrapError(err, "TerminalSessions")
+				return
+			}
+		default:
+			err = dc.Skip()
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	return
+}
+
+// EncodeMsg implements msgp.Encodable
+func (z *RuntimeInfo) EncodeMsg(en *msgp.Writer) (err error) {
+	// map header, size 22
+	// write "OK"
+	err = en.Append(0xde, 0x0, 0x16, 0xa2, 0x4f, 0x4b)
+	if err != nil {
+		return
+	}
+	err = en.WriteBool(z.OK)
+	if err != nil {
+		err = msgp.WrapError(err, "OK")
+		return
+	}
+	// write "Timestamp"
+	err = en.Append(0xa9, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70)
+	if err != nil {
+		return
+	}
+	err = en.WriteTime(z.Timestamp)
+	if err != nil {
+		err = msgp.WrapError(err, "Timestamp")
+		return
+	}
+	// write "PID"
+	err = en.Append(0xa3, 0x50, 0x49, 0x44)
+	if err != nil {
+		return
+	}
+	err = en.WriteInt(z.PID)
+	if err != nil {
+		err = msgp.WrapError(err, "PID")
+		return
+	}
+	// write "StartedAt"
+	err = en.Append(0xa9, 0x53, 0x74, 0x61, 0x72, 0x74, 0x65, 0x64, 0x41, 0x74)
+	if err != nil {
+		return
+	}
+	err = en.WriteTime(z.StartedAt)
+	if err != nil {
+		err = msgp.WrapError(err, "StartedAt")
+		return
+	}
+	// write "UptimeSeconds"
+	err = en.Append(0xad, 0x55, 0x70, 0x74, 0x69, 0x6d, 0x65, 0x53, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteInt64(z.UptimeSeconds)
+	if err != nil {
+		err = msgp.WrapError(err, "UptimeSeconds")
+		return
+	}
+	// write "GoVersion"
+	err = en.Append(0xa9, 0x47, 0x6f, 0x56, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e)
+	if err != nil {
+		return
+	}
+	err = en.WriteString(z.GoVersion)
+	if err != nil {
+		err = msgp.WrapError(err, "GoVersion")
+		return
+	}
+	// write "Processors"
+	err = en.Append(0xaa, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x6f, 0x72, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteInt(z.Processors)
+	if err != nil {
+		err = msgp.WrapError(err, "Processors")
+		return
+	}
+	// write "MaxProcs"
+	err = en.Append(0xa8, 0x4d, 0x61, 0x78, 0x50, 0x72, 0x6f, 0x63, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteInt(z.MaxProcs)
+	if err != nil {
+		err = msgp.WrapError(err, "MaxProcs")
+		return
+	}
+	// write "Goroutines"
+	err = en.Append(0xaa, 0x47, 0x6f, 0x72, 0x6f, 0x75, 0x74, 0x69, 0x6e, 0x65, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteInt(z.Goroutines)
+	if err != nil {
+		err = msgp.WrapError(err, "Goroutines")
+		return
+	}
+	// write "GarbageCollections"
+	err = en.Append(0xb2, 0x47, 0x61, 0x72, 0x62, 0x61, 0x67, 0x65, 0x43, 0x6f, 0x6c, 0x6c, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteUint32(z.GarbageCollections)
+	if err != nil {
+		err = msgp.WrapError(err, "GarbageCollections")
+		return
+	}
+	// write "HeapObjects"
+	err = en.Append(0xab, 0x48, 0x65, 0x61, 0x70, 0x4f, 0x62, 0x6a, 0x65, 0x63, 0x74, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteUint64(z.HeapObjects)
+	if err != nil {
+		err = msgp.WrapError(err, "HeapObjects")
+		return
+	}
+	// write "HeapAllocBytes"
+	err = en.Append(0xae, 0x48, 0x65, 0x61, 0x70, 0x41, 0x6c, 0x6c, 0x6f, 0x63, 0x42, 0x79, 0x74, 0x65, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteUint64(z.HeapAllocBytes)
+	if err != nil {
+		err = msgp.WrapError(err, "HeapAllocBytes")
+		return
+	}
+	// write "HeapInuseBytes"
+	err = en.Append(0xae, 0x48, 0x65, 0x61, 0x70, 0x49, 0x6e, 0x75, 0x73, 0x65, 0x42, 0x79, 0x74, 0x65, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteUint64(z.HeapInuseBytes)
+	if err != nil {
+		err = msgp.WrapError(err, "HeapInuseBytes")
+		return
+	}
+	// write "HeapSysBytes"
+	err = en.Append(0xac, 0x48, 0x65, 0x61, 0x70, 0x53, 0x79, 0x73, 0x42, 0x79, 0x74, 0x65, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteUint64(z.HeapSysBytes)
+	if err != nil {
+		err = msgp.WrapError(err, "HeapSysBytes")
+		return
+	}
+	// write "StackInuseBytes"
+	err = en.Append(0xaf, 0x53, 0x74, 0x61, 0x63, 0x6b, 0x49, 0x6e, 0x75, 0x73, 0x65, 0x42, 0x79, 0x74, 0x65, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteUint64(z.StackInuseBytes)
+	if err != nil {
+		err = msgp.WrapError(err, "StackInuseBytes")
+		return
+	}
+	// write "SysBytes"
+	err = en.Append(0xa8, 0x53, 0x79, 0x73, 0x42, 0x79, 0x74, 0x65, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteUint64(z.SysBytes)
+	if err != nil {
+		err = msgp.WrapError(err, "SysBytes")
+		return
+	}
+	// write "PeakRSSBytes"
+	err = en.Append(0xac, 0x50, 0x65, 0x61, 0x6b, 0x52, 0x53, 0x53, 0x42, 0x79, 0x74, 0x65, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteUint64(z.PeakRSSBytes)
+	if err != nil {
+		err = msgp.WrapError(err, "PeakRSSBytes")
+		return
+	}
+	// write "UserCPUSeconds"
+	err = en.Append(0xae, 0x55, 0x73, 0x65, 0x72, 0x43, 0x50, 0x55, 0x53, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteFloat64(z.UserCPUSeconds)
+	if err != nil {
+		err = msgp.WrapError(err, "UserCPUSeconds")
+		return
+	}
+	// write "SystemCPUSeconds"
+	err = en.Append(0xb0, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x43, 0x50, 0x55, 0x53, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteFloat64(z.SystemCPUSeconds)
+	if err != nil {
+		err = msgp.WrapError(err, "SystemCPUSeconds")
+		return
+	}
+	// write "ActiveConnections"
+	err = en.Append(0xb1, 0x41, 0x63, 0x74, 0x69, 0x76, 0x65, 0x43, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteInt(z.ActiveConnections)
+	if err != nil {
+		err = msgp.WrapError(err, "ActiveConnections")
+		return
+	}
+	// write "LanguageServers"
+	err = en.Append(0xaf, 0x4c, 0x61, 0x6e, 0x67, 0x75, 0x61, 0x67, 0x65, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteInt(z.LanguageServers)
+	if err != nil {
+		err = msgp.WrapError(err, "LanguageServers")
+		return
+	}
+	// write "TerminalSessions"
+	err = en.Append(0xb0, 0x54, 0x65, 0x72, 0x6d, 0x69, 0x6e, 0x61, 0x6c, 0x53, 0x65, 0x73, 0x73, 0x69, 0x6f, 0x6e, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteInt(z.TerminalSessions)
+	if err != nil {
+		err = msgp.WrapError(err, "TerminalSessions")
+		return
+	}
+	return
+}
+
+// MarshalMsg implements msgp.Marshaler
+func (z *RuntimeInfo) MarshalMsg(b []byte) (o []byte, err error) {
+	o = msgp.Require(b, z.Msgsize())
+	// map header, size 22
+	// string "OK"
+	o = append(o, 0xde, 0x0, 0x16, 0xa2, 0x4f, 0x4b)
+	o = msgp.AppendBool(o, z.OK)
+	// string "Timestamp"
+	o = append(o, 0xa9, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70)
+	o = msgp.AppendTime(o, z.Timestamp)
+	// string "PID"
+	o = append(o, 0xa3, 0x50, 0x49, 0x44)
+	o = msgp.AppendInt(o, z.PID)
+	// string "StartedAt"
+	o = append(o, 0xa9, 0x53, 0x74, 0x61, 0x72, 0x74, 0x65, 0x64, 0x41, 0x74)
+	o = msgp.AppendTime(o, z.StartedAt)
+	// string "UptimeSeconds"
+	o = append(o, 0xad, 0x55, 0x70, 0x74, 0x69, 0x6d, 0x65, 0x53, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73)
+	o = msgp.AppendInt64(o, z.UptimeSeconds)
+	// string "GoVersion"
+	o = append(o, 0xa9, 0x47, 0x6f, 0x56, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e)
+	o = msgp.AppendString(o, z.GoVersion)
+	// string "Processors"
+	o = append(o, 0xaa, 0x50, 0x72, 0x6f, 0x63, 0x65, 0x73, 0x73, 0x6f, 0x72, 0x73)
+	o = msgp.AppendInt(o, z.Processors)
+	// string "MaxProcs"
+	o = append(o, 0xa8, 0x4d, 0x61, 0x78, 0x50, 0x72, 0x6f, 0x63, 0x73)
+	o = msgp.AppendInt(o, z.MaxProcs)
+	// string "Goroutines"
+	o = append(o, 0xaa, 0x47, 0x6f, 0x72, 0x6f, 0x75, 0x74, 0x69, 0x6e, 0x65, 0x73)
+	o = msgp.AppendInt(o, z.Goroutines)
+	// string "GarbageCollections"
+	o = append(o, 0xb2, 0x47, 0x61, 0x72, 0x62, 0x61, 0x67, 0x65, 0x43, 0x6f, 0x6c, 0x6c, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x73)
+	o = msgp.AppendUint32(o, z.GarbageCollections)
+	// string "HeapObjects"
+	o = append(o, 0xab, 0x48, 0x65, 0x61, 0x70, 0x4f, 0x62, 0x6a, 0x65, 0x63, 0x74, 0x73)
+	o = msgp.AppendUint64(o, z.HeapObjects)
+	// string "HeapAllocBytes"
+	o = append(o, 0xae, 0x48, 0x65, 0x61, 0x70, 0x41, 0x6c, 0x6c, 0x6f, 0x63, 0x42, 0x79, 0x74, 0x65, 0x73)
+	o = msgp.AppendUint64(o, z.HeapAllocBytes)
+	// string "HeapInuseBytes"
+	o = append(o, 0xae, 0x48, 0x65, 0x61, 0x70, 0x49, 0x6e, 0x75, 0x73, 0x65, 0x42, 0x79, 0x74, 0x65, 0x73)
+	o = msgp.AppendUint64(o, z.HeapInuseBytes)
+	// string "HeapSysBytes"
+	o = append(o, 0xac, 0x48, 0x65, 0x61, 0x70, 0x53, 0x79, 0x73, 0x42, 0x79, 0x74, 0x65, 0x73)
+	o = msgp.AppendUint64(o, z.HeapSysBytes)
+	// string "StackInuseBytes"
+	o = append(o, 0xaf, 0x53, 0x74, 0x61, 0x63, 0x6b, 0x49, 0x6e, 0x75, 0x73, 0x65, 0x42, 0x79, 0x74, 0x65, 0x73)
+	o = msgp.AppendUint64(o, z.StackInuseBytes)
+	// string "SysBytes"
+	o = append(o, 0xa8, 0x53, 0x79, 0x73, 0x42, 0x79, 0x74, 0x65, 0x73)
+	o = msgp.AppendUint64(o, z.SysBytes)
+	// string "PeakRSSBytes"
+	o = append(o, 0xac, 0x50, 0x65, 0x61, 0x6b, 0x52, 0x53, 0x53, 0x42, 0x79, 0x74, 0x65, 0x73)
+	o = msgp.AppendUint64(o, z.PeakRSSBytes)
+	// string "UserCPUSeconds"
+	o = append(o, 0xae, 0x55, 0x73, 0x65, 0x72, 0x43, 0x50, 0x55, 0x53, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73)
+	o = msgp.AppendFloat64(o, z.UserCPUSeconds)
+	// string "SystemCPUSeconds"
+	o = append(o, 0xb0, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x43, 0x50, 0x55, 0x53, 0x65, 0x63, 0x6f, 0x6e, 0x64, 0x73)
+	o = msgp.AppendFloat64(o, z.SystemCPUSeconds)
+	// string "ActiveConnections"
+	o = append(o, 0xb1, 0x41, 0x63, 0x74, 0x69, 0x76, 0x65, 0x43, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x73)
+	o = msgp.AppendInt(o, z.ActiveConnections)
+	// string "LanguageServers"
+	o = append(o, 0xaf, 0x4c, 0x61, 0x6e, 0x67, 0x75, 0x61, 0x67, 0x65, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x73)
+	o = msgp.AppendInt(o, z.LanguageServers)
+	// string "TerminalSessions"
+	o = append(o, 0xb0, 0x54, 0x65, 0x72, 0x6d, 0x69, 0x6e, 0x61, 0x6c, 0x53, 0x65, 0x73, 0x73, 0x69, 0x6f, 0x6e, 0x73)
+	o = msgp.AppendInt(o, z.TerminalSessions)
+	return
+}
+
+// UnmarshalMsg implements msgp.Unmarshaler
+func (z *RuntimeInfo) UnmarshalMsg(bts []byte) (o []byte, err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, bts, err = msgp.ReadMapHeaderBytes(bts)
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, bts, err = msgp.ReadMapKeyZC(bts)
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "OK":
+			z.OK, bts, err = msgp.ReadBoolBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "OK")
+				return
+			}
+		case "Timestamp":
+			z.Timestamp, bts, err = msgp.ReadTimeBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "Timestamp")
+				return
+			}
+		case "PID":
+			z.PID, bts, err = msgp.ReadIntBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "PID")
+				return
+			}
+		case "StartedAt":
+			z.StartedAt, bts, err = msgp.ReadTimeBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "StartedAt")
+				return
+			}
+		case "UptimeSeconds":
+			z.UptimeSeconds, bts, err = msgp.ReadInt64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "UptimeSeconds")
+				return
+			}
+		case "GoVersion":
+			z.GoVersion, bts, err = msgp.ReadStringBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "GoVersion")
+				return
+			}
+		case "Processors":
+			z.Processors, bts, err = msgp.ReadIntBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "Processors")
+				return
+			}
+		case "MaxProcs":
+			z.MaxProcs, bts, err = msgp.ReadIntBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "MaxProcs")
+				return
+			}
+		case "Goroutines":
+			z.Goroutines, bts, err = msgp.ReadIntBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "Goroutines")
+				return
+			}
+		case "GarbageCollections":
+			z.GarbageCollections, bts, err = msgp.ReadUint32Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "GarbageCollections")
+				return
+			}
+		case "HeapObjects":
+			z.HeapObjects, bts, err = msgp.ReadUint64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "HeapObjects")
+				return
+			}
+		case "HeapAllocBytes":
+			z.HeapAllocBytes, bts, err = msgp.ReadUint64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "HeapAllocBytes")
+				return
+			}
+		case "HeapInuseBytes":
+			z.HeapInuseBytes, bts, err = msgp.ReadUint64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "HeapInuseBytes")
+				return
+			}
+		case "HeapSysBytes":
+			z.HeapSysBytes, bts, err = msgp.ReadUint64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "HeapSysBytes")
+				return
+			}
+		case "StackInuseBytes":
+			z.StackInuseBytes, bts, err = msgp.ReadUint64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "StackInuseBytes")
+				return
+			}
+		case "SysBytes":
+			z.SysBytes, bts, err = msgp.ReadUint64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "SysBytes")
+				return
+			}
+		case "PeakRSSBytes":
+			z.PeakRSSBytes, bts, err = msgp.ReadUint64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "PeakRSSBytes")
+				return
+			}
+		case "UserCPUSeconds":
+			z.UserCPUSeconds, bts, err = msgp.ReadFloat64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "UserCPUSeconds")
+				return
+			}
+		case "SystemCPUSeconds":
+			z.SystemCPUSeconds, bts, err = msgp.ReadFloat64Bytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "SystemCPUSeconds")
+				return
+			}
+		case "ActiveConnections":
+			z.ActiveConnections, bts, err = msgp.ReadIntBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "ActiveConnections")
+				return
+			}
+		case "LanguageServers":
+			z.LanguageServers, bts, err = msgp.ReadIntBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "LanguageServers")
+				return
+			}
+		case "TerminalSessions":
+			z.TerminalSessions, bts, err = msgp.ReadIntBytes(bts)
+			if err != nil {
+				err = msgp.WrapError(err, "TerminalSessions")
+				return
+			}
+		default:
+			bts, err = msgp.Skip(bts)
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	o = bts
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z *RuntimeInfo) Msgsize() (s int) {
+	s = 3 + 3 + msgp.BoolSize + 10 + msgp.TimeSize + 4 + msgp.IntSize + 10 + msgp.TimeSize + 14 + msgp.Int64Size + 10 + msgp.StringPrefixSize + len(z.GoVersion) + 11 + msgp.IntSize + 9 + msgp.IntSize + 11 + msgp.IntSize + 19 + msgp.Uint32Size + 12 + msgp.Uint64Size + 15 + msgp.Uint64Size + 15 + msgp.Uint64Size + 13 + msgp.Uint64Size + 16 + msgp.Uint64Size + 9 + msgp.Uint64Size + 13 + msgp.Uint64Size + 15 + msgp.Float64Size + 17 + msgp.Float64Size + 18 + msgp.IntSize + 16 + msgp.IntSize + 17 + msgp.IntSize
 	return
 }
 

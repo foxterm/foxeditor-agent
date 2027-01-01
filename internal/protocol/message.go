@@ -245,6 +245,35 @@ type PingResult struct {
 	Time time.Time
 }
 
+// RuntimeInfo is the typed response for system/runtime. It reports the Agent
+// process's memory, CPU and goroutine load for clients that display a live load
+// panel. Byte counts are the Go runtime's and the operating system's view of
+// the process; PeakRSSBytes comes from getrusage.
+type RuntimeInfo struct {
+	OK                 bool
+	Timestamp          time.Time
+	PID                int
+	StartedAt          time.Time
+	UptimeSeconds      int64
+	GoVersion          string
+	Processors         int
+	MaxProcs           int
+	Goroutines         int
+	GarbageCollections uint32
+	HeapObjects        uint64
+	HeapAllocBytes     uint64
+	HeapInuseBytes     uint64
+	HeapSysBytes       uint64
+	StackInuseBytes    uint64
+	SysBytes           uint64
+	PeakRSSBytes       uint64
+	UserCPUSeconds     float64
+	SystemCPUSeconds   float64
+	ActiveConnections  int
+	LanguageServers    int
+	TerminalSessions   int
+}
+
 // LSPRequest is the typed payload for LSP channel control requests. LSP
 // message requests carry the raw JSON-RPC message as the envelope payload
 // instead, because LSP itself is a JSON protocol.
@@ -318,6 +347,7 @@ type InstallerRequest struct {
 // InstallerLanguage is one language in the LSP registry result.
 type InstallerLanguage struct {
 	Language     string
+	Aliases      []string
 	Name         string
 	Description  string
 	Binary       string

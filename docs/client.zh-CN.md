@@ -167,6 +167,7 @@ final class AgentEvents: NSObject, FoxEditorAgentEventHandlerProtocol {
 - 返回可空对象并带 Go error 的方法，会被导入为返回**非可选**结果的 `throws` 方法。例如 `try client.connectLocal(58920, handler: events)` 返回 `FoxEditorAgentSession`。
 - `Session.Close` 对应 `try session.close()`；`Session.IsClosed` 在 Swift 中仍然是方法：`session.isClosed()`。
 - 环境体检方法为 `try session.doctor()`，返回类型化 `FoxEditorAgentDoctorReport`（包含 `generatedAt`、平台字段、Shell 信息，以及 `toolCount()`/`toolAt(_:)`、`lspCount()`/`lspAt(_:)` 集合）。
+- 进程负载方法为 `try session.runtime()`，返回类型化 `FoxEditorAgentRuntimeInfo`，包含 Go 运行时堆/系统字节数、峰值 RSS、累计 CPU 秒数、goroutine 数量、活动连接数与子会话数量。
 - Go 的 slice 与 map 不会导出。集合结果使用 `count()` 与 `at(_:)`；列表参数用 `FoxEditorAgentStringList` 构造。
 
 ## 快速开始
@@ -263,6 +264,7 @@ let info = try session.info()       // FoxEditorAgentHostInfo
 let features = try session.features()
 let ping = try session.ping()
 let report = try session.doctor()   // typed DoctorReport
+let runtime = try session.runtime() // typed RuntimeInfo: memory, CPU, goroutines and sessions
 ```
 
 `Host()` 由初始 ready 事件填充，`Info()` 会刷新它。`SetRequestTimeoutMilliseconds(0)` 是默认值，表示单个请求不设超时。该设置作用于该 Session 的所有请求。安装/卸载语言服务器可能需要数分钟，因此安装或卸载时不要设置过短的全局请求超时。
@@ -290,7 +292,7 @@ let removed = try session.uninstallLanguage("go")
 
 安装属于 LSP 服务。上面的公开方法名保持不变，但会通过 LSP 通道动作 `install`、`uninstall`、`languages` 路由；原先独立的 installer 通道已不存在。`listLSP()` 仍用于查询正在运行的 LSP 会话。
 
-安装与卸载可能耗时较长。进度通过 `lsp` 通道、`progress` 动作的事件推送；传入非空 `sessionID` 以关联这些事件。`InstallerList` 通过 `count()`/`at(index)` 访问。语言描述字段使用 `InstallerLanguage.summary`，命名为 `summary` 是为了避免与 `NSObject.description` 冲突。`defaultArgs` 与 `requirements` 是可选 `FoxEditorAgentStringList`。
+安装与卸载可能耗时较长。进度通过 `lsp` 通道、`progress` 动作的事件推送；传入非空 `sessionID` 以关联这些事件。`InstallerList` 通过 `count()`/`at(index)` 访问。语言描述字段使用 `InstallerLanguage.summary`，命名为 `summary` 是为了避免与 `NSObject.description` 冲突。`defaultArgs` 与 `requirements` 是可选 `FoxEditorAgentStringList`。`aliases` 同样是可选的 `FoxEditorAgentStringList`，列出 Agent 为该语言接受的其他标识；App 应通过这份目录映射编辑器语言，而不是把语言表编译进 App。
 
 ### 终端
 

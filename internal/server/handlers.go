@@ -57,6 +57,7 @@ func workspaceFor(env protocol.Envelope, payloadRoot string) string {
 func installerLanguageFromStatus(status lsp.LanguageStatus) protocol.InstallerLanguage {
 	return protocol.InstallerLanguage{
 		Language:     status.Language,
+		Aliases:      status.Aliases,
 		Name:         status.Name,
 		Description:  status.Description,
 		Binary:       status.Binary,
@@ -195,6 +196,8 @@ func (c *client) handleSystem(env protocol.Envelope) {
 		c.respond(env, &protocol.FeaturesResult{OK: true, Features: c.server.cfg.Features()})
 	case "ping":
 		c.respond(env, &protocol.PingResult{OK: true, Time: time.Now().UTC()})
+	case "runtime":
+		c.respond(env, c.server.runtimeInfo())
 	case "doctor":
 		report := lsp.Doctor(c.ctx, c.resolver, c.installer, c.server.version)
 		tools := make([]protocol.DoctorTool, len(report.Tools))

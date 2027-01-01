@@ -748,6 +748,7 @@ func TestInstallerListAndErrors(t *testing.T) {
 		t.Fatalf("the installer registry must not be empty")
 	}
 	foundGo := false
+	foundBash := false
 	for index := 0; index < list.Count(); index++ {
 		language := list.At(index)
 		if language == nil {
@@ -759,15 +760,45 @@ func TestInstallerListAndErrors(t *testing.T) {
 		if language.DefaultArgs == nil || language.Requirements == nil {
 			t.Fatalf("string lists must be non-nil: %+v", language)
 		}
+		if language.Aliases == nil {
+			t.Fatalf("aliases must be non-nil: %+v", language)
+		}
 		if language.Language == "go" {
 			foundGo = true
 			if language.Binary != "gopls" {
 				t.Fatalf("unexpected Go language server binary: %q", language.Binary)
 			}
+			foundAlias := false
+			for aliasIndex := 0; aliasIndex < language.Aliases.Count(); aliasIndex++ {
+				if language.Aliases.At(aliasIndex) == "golang" {
+					foundAlias = true
+				}
+			}
+			if !foundAlias {
+				t.Fatalf("Go language must expose the golang alias: %+v", language.Aliases)
+			}
+		}
+		if language.Language == "bash" {
+			foundBash = true
+			if language.Method != "npm" {
+				t.Fatalf("bash should use the npm installation method: %q", language.Method)
+			}
+			foundAlias := false
+			for aliasIndex := 0; aliasIndex < language.Aliases.Count(); aliasIndex++ {
+				if language.Aliases.At(aliasIndex) == "sh" {
+					foundAlias = true
+				}
+			}
+			if !foundAlias {
+				t.Fatalf("bash must expose the sh alias: %+v", language.Aliases)
+			}
 		}
 	}
 	if !foundGo {
 		t.Fatalf("the Go language should be registered")
+	}
+	if !foundBash {
+		t.Fatalf("the Bash language should be registered")
 	}
 	if list.At(-1) != nil || list.At(list.Count()) != nil {
 		t.Fatalf("out-of-range installer access must return nil")
@@ -777,6 +808,36 @@ func TestInstallerListAndErrors(t *testing.T) {
 	requireProtocolError(t, err, protocol.CodeInvalidLanguage)
 	_, err = session.UninstallLanguage("not-a-language")
 	requireProtocolError(t, err, protocol.CodeInvalidLanguage)
+}
+
+// TestRuntimeInfoReportsProcessLoad verifies the system/runtime snapshot used
+// by clients to display the Agent's memory and session load.
+func TestRuntimeInfoReportsProcessLoad(t *testing.T) {
+	ts := newClientTestServer(t, nil)
+	session := connectLocalForTest(t, NewClient(clientTestToken), portFromURL(t, ts.URL), newClientTestHandler())
+
+	info, err := session.Runtime()
+	if err != nil {
+		t.Fatalf("Runtime: %v", err)
+	}
+	if info == nil {
+		t.Fatalf("Runtime returned nil info")
+	}
+	if info.PID <= 0 || info.Processors <= 0 || info.MaxProcs <= 0 || info.Goroutines <= 0 {
+		t.Fatalf("incomplete process metadata: %+v", info)
+	}
+	if info.SysBytes <= 0 || info.HeapSysBytes <= 0 {
+		t.Fatalf("memory statistics must be populated: %+v", info)
+	}
+	if info.PeakRSSBytes <= 0 {
+		t.Fatalf("peak RSS must be populated on supported platforms: %+v", info)
+	}
+	if info.Timestamp == "" || info.StartedAt == "" || info.GoVersion == "" {
+		t.Fatalf("runtime metadata must include timestamps and Go version: %+v", info)
+	}
+	if info.ActiveConnections < 1 {
+		t.Fatalf("runtime snapshot should count the active connection: %+v", info)
+	}
 }
 
 // TestRequestTimeout verifies that request timeouts are surfaced without

@@ -26,6 +26,7 @@
 @class FoxEditorAgentLSPStartResult;
 @class FoxEditorAgentPingResult;
 @class FoxEditorAgentProtocolError;
+@class FoxEditorAgentRuntimeInfo;
 @class FoxEditorAgentSession;
 @class FoxEditorAgentStringList;
 @class FoxEditorAgentTerminalInfo;
@@ -434,6 +435,11 @@ successfully connected session.
  */
 @property (nonatomic) NSString* _Nonnull language;
 /**
+ * Aliases lists the other identifiers accepted for this language. Editor
+clients use them to map their own language identifiers to Language.
+ */
+@property (nonatomic) FoxEditorAgentStringList* _Nullable aliases;
+/**
  * Name is the display name.
  */
 @property (nonatomic) NSString* _Nonnull name;
@@ -448,7 +454,7 @@ description property.
  */
 @property (nonatomic) NSString* _Nonnull binary;
 /**
- * Method is the installation strategy, such as go-install or npm.
+ * Method is the installation strategy, such as go-install, npm, github-release or npm-package.
  */
 @property (nonatomic) NSString* _Nonnull method;
 /**
@@ -643,6 +649,103 @@ NSError.
 @end
 
 /**
+ * RuntimeInfo is a snapshot of the Agent process's memory, CPU and child
+session load. Byte counts are the Go runtime's and operating system's view
+of the process; PeakRSSBytes is the process high-water mark from getrusage.
+ */
+@interface FoxEditorAgentRuntimeInfo : NSObject <goSeqRefInterface> {
+}
+@property(strong, readonly) _Nonnull id _ref;
+
+- (nonnull instancetype)initWithRef:(_Nonnull id)ref;
+- (nonnull instancetype)init;
+/**
+ * Timestamp is when the snapshot was made in RFC 3339 format.
+ */
+@property (nonatomic) NSString* _Nonnull timestamp;
+/**
+ * PID is the Agent process id.
+ */
+@property (nonatomic) long pid;
+/**
+ * StartedAt is the Agent start time in RFC 3339 format.
+ */
+@property (nonatomic) NSString* _Nonnull startedAt;
+/**
+ * UptimeSeconds is how long the Agent has been running.
+ */
+@property (nonatomic) long uptimeSeconds;
+/**
+ * GoVersion is the Go toolchain that built the Agent.
+ */
+@property (nonatomic) NSString* _Nonnull goVersion;
+/**
+ * Processors is the number of logical CPUs available to the Agent.
+ */
+@property (nonatomic) long processors;
+/**
+ * MaxProcs is the current GOMAXPROCS value.
+ */
+@property (nonatomic) long maxProcs;
+/**
+ * Goroutines is the current number of goroutines.
+ */
+@property (nonatomic) long goroutines;
+/**
+ * GarbageCollections is the number of completed GC cycles.
+ */
+@property (nonatomic) long garbageCollections;
+/**
+ * HeapObjects is the number of allocated heap objects.
+ */
+@property (nonatomic) int64_t heapObjects;
+/**
+ * HeapAllocBytes is the bytes of live heap objects.
+ */
+@property (nonatomic) int64_t heapAllocBytes;
+/**
+ * HeapInuseBytes is the bytes in non-idle heap spans.
+ */
+@property (nonatomic) int64_t heapInuseBytes;
+/**
+ * HeapSysBytes is the bytes obtained from the OS for the heap.
+ */
+@property (nonatomic) int64_t heapSysBytes;
+/**
+ * StackInuseBytes is the bytes in use by goroutine stacks.
+ */
+@property (nonatomic) int64_t stackInuseBytes;
+/**
+ * SysBytes is the total bytes obtained from the OS by the Go runtime.
+ */
+@property (nonatomic) int64_t sysBytes;
+/**
+ * PeakRSSBytes is the process's maximum resident set size.
+ */
+@property (nonatomic) int64_t peakRSSBytes;
+/**
+ * UserCPUSeconds is cumulative user CPU time for the Agent process.
+ */
+@property (nonatomic) double userCPUSeconds;
+/**
+ * SystemCPUSeconds is cumulative system CPU time for the Agent process.
+ */
+@property (nonatomic) double systemCPUSeconds;
+/**
+ * ActiveConnections is the number of authenticated QUIC connections.
+ */
+@property (nonatomic) long activeConnections;
+/**
+ * LanguageServers is the number of running LSP processes.
+ */
+@property (nonatomic) long languageServers;
+/**
+ * TerminalSessions is the number of retained terminal sessions.
+ */
+@property (nonatomic) long terminalSessions;
+@end
+
+/**
  * Session is an authenticated QUIC connection to one agent.
 
 A Session is created by Client.ConnectLocal and remains the same logical
@@ -741,6 +844,10 @@ status of every supported language.
 each dimension.
  */
 - (BOOL)resizeTerminal:(NSString* _Nullable)sessionID cols:(long)cols rows:(long)rows error:(NSError* _Nullable* _Nullable)error;
+/**
+ * Runtime requests a fresh process load snapshot from the Agent.
+ */
+- (FoxEditorAgentRuntimeInfo* _Nullable)runtime:(NSError* _Nullable* _Nullable)error;
 /**
  * SendLSPMessage writes one complete LSP JSON message to a session's stdin.
 

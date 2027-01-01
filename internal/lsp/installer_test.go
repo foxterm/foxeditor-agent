@@ -5,7 +5,11 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha1"
+	"crypto/sha512"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,12 +22,15 @@ import (
 // TestRegistryCoversRequiredLanguages verifies that the built-in registry covers every language required by the requirements.
 func TestRegistryCoversRequiredLanguages(t *testing.T) {
 	expected := map[string]string{
-		"go": "gopls", "typescript": "typescript-language-server", "php": "intelephense",
-		"python": "pyright-langserver", "rust": "rust-analyzer", "cpp": "clangd", "lua": "lua-language-server",
-		"bash": "bash-language-server", "yaml": "yaml-language-server", "json": "vscode-json-language-server",
-		"html": "vscode-html-language-server", "css": "vscode-css-language-server", "markdown": "vscode-markdown-language-server",
-		"dockerfile": "docker-langserver", "vue": "vue-language-server", "svelte": "svelteserver",
-		"graphql": "graphql-lsp", "prisma": "prisma-language-server", "vim": "vim-language-server", "sql": "sql-language-server",
+		"go": "gopls", "typescript": "tsc", "php": "intelephense",
+		"python": "ty", "rust": "rust-analyzer", "cpp": "clangd", "lua": "lua-language-server",
+		"bash": "bash-language-server", "yaml": "yaml-language-server",
+		"json": "vscode-json-language-server", "html": "vscode-html-language-server",
+		"css": "vscode-css-language-server", "markdown": "vscode-markdown-language-server",
+		"dockerfile": "docker-langserver", "vue": "vue-language-server",
+		"svelte": "svelteserver", "graphql": "graphql-lsp",
+		"prisma": "prisma-language-server", "vim": "vim-language-server",
+		"sql": "sql-language-server",
 	}
 	definitions := Definitions()
 	if len(definitions) != len(expected) {
@@ -39,45 +46,75 @@ func TestRegistryCoversRequiredLanguages(t *testing.T) {
 	}
 	for alias, canonical := range map[string]string{
 		"ts": "typescript", "golang": "go", "c++": "cpp", "py": "python", "rs": "rust",
-		"sh": "bash", "shellscript": "bash", "yml": "yaml", "jsonc": "json", "md": "markdown",
-		"docker": "dockerfile", "gql": "graphql", "vimscript": "vim", "scss": "css",
+		"js": "typescript", "javascript": "typescript", "c": "cpp", "cc": "cpp", "cxx": "cpp",
+		"sh": "bash", "shell": "bash", "shellscript": "bash", "yml": "yaml", "jsonc": "json",
+		"htm": "html", "xhtml": "html", "scss": "css", "less": "css", "md": "markdown",
+		"docker": "dockerfile", "containerfile": "dockerfile", "gql": "graphql", "vimscript": "vim",
 	} {
 		got, ok := NormalizeLanguage(alias)
 		if !ok || got != canonical {
 			t.Fatalf("alias %s should normalize to %s, got %q (%v)", alias, canonical, got, ok)
 		}
 	}
-	if _, ok := NormalizeLanguage("cobol"); ok {
-		t.Fatalf("unknown language should not be accepted")
-	}
-	python, _ := DefinitionFor("python")
-	if len(python.Packages) != 1 || python.Packages[0] != "pyright" {
-		t.Fatalf("python must be installed via the npm package pyright: %+v", python.Packages)
-	}
-	typescript, _ := DefinitionFor("typescript")
-	if len(typescript.Packages) != 2 || typescript.Packages[1] != "typescript" {
-		t.Fatalf("typescript must isolate the typescript dependency: %+v", typescript.Packages)
-	}
-	bash, _ := DefinitionFor("bash")
-	if len(bash.DefaultArgs) != 1 || bash.DefaultArgs[0] != "start" {
-		t.Fatalf("bash-language-server must start with 'start': %+v", bash.DefaultArgs)
-	}
-	graphql, _ := DefinitionFor("graphql")
-	if strings.Join(graphql.DefaultArgs, " ") != "server -m stream" {
-		t.Fatalf("unexpected graphql default args: %+v", graphql.DefaultArgs)
-	}
-	sql, _ := DefinitionFor("sql")
-	if strings.Join(sql.DefaultArgs, " ") != "up --method stdio" {
-		t.Fatalf("unexpected sql default args: %+v", sql.DefaultArgs)
-	}
-	foundPin := false
-	for _, pkg := range sql.Packages {
-		if pkg == "vscode-languageserver-protocol@3.17.5" {
-			foundPin = true
+	for _, unknown := range []string{"cobol", "fortran", "java"} {
+		if _, ok := NormalizeLanguage(unknown); ok {
+			t.Fatalf("unknown language %q should not be accepted", unknown)
 		}
 	}
-	if !foundPin {
-		t.Fatalf("sql must pin the last protocol release usable by sql-language-server: %+v", sql.Packages)
+	python, _ := DefinitionFor("python")
+	if python.Method != MethodGitHubRelease || python.Repo != "astral-sh/ty" {
+		t.Fatalf("python must install the Astral ty binary: %+v", python)
+	}
+	if len(python.DefaultArgs) != 1 || python.DefaultArgs[0] != "server" {
+		t.Fatalf("ty must start with the server subcommand: %+v", python.DefaultArgs)
+	}
+	typescript, _ := DefinitionFor("typescript")
+	if typescript.Method != MethodNPMPackage || typescript.Entry != "lib/tsc" || !typescript.ManagedOnly {
+		t.Fatalf("typescript must use the managed native package: %+v", typescript)
+	}
+	if strings.Join(typescript.DefaultArgs, " ") != "--lsp --stdio" {
+		t.Fatalf("unexpected typescript default args: %+v", typescript.DefaultArgs)
+	}
+	for platform, want := range map[string]string{
+		"darwin/arm64": "@typescript/typescript-darwin-arm64@7.1.2",
+		"darwin/amd64": "@typescript/typescript-darwin-x64@7.1.2",
+		"linux/amd64":  "@typescript/typescript-linux-x64@7.1.2",
+		"linux/arm64":  "@typescript/typescript-linux-arm64@7.1.2",
+	} {
+		if got := typescript.NativePackages[platform]; got != want {
+			t.Fatalf("typescript package for %s = %q, want %q", platform, got, want)
+		}
+	}
+	nativeCore := map[string]bool{
+		"go": true, "typescript": true, "python": true,
+		"rust": true, "cpp": true, "lua": true,
+	}
+	for _, def := range definitions {
+		requiresNode := false
+		for _, requirement := range def.Requirements {
+			lower := strings.ToLower(requirement)
+			if strings.Contains(lower, "node.js") || strings.Contains(lower, "npm") {
+				requiresNode = true
+			}
+		}
+		if nativeCore[def.ID] {
+			if def.Method == MethodNPM || requiresNode {
+				t.Fatalf("%s is a native core server and must not require Node.js or npm: %+v", def.ID, def)
+			}
+			continue
+		}
+		if def.Method != MethodNPM {
+			t.Fatalf("%s should use the npm installation method: %s", def.ID, def.Method)
+		}
+		if !requiresNode {
+			t.Fatalf("%s should declare its Node.js/npm requirement: %+v", def.ID, def.Requirements)
+		}
+		for _, pkg := range def.Packages {
+			at := strings.LastIndex(pkg, "@")
+			if at <= 0 || at == len(pkg)-1 || strings.HasSuffix(pkg, "@latest") {
+				t.Fatalf("%s must pin an exact npm package version: %q", def.ID, pkg)
+			}
+		}
 	}
 }
 
@@ -137,8 +174,8 @@ func TestResolverPriority(t *testing.T) {
 	if err != nil {
 		t.Fatalf("python default Resolve: %v", err)
 	}
-	if len(pythonResolved.Args) != 1 || pythonResolved.Args[0] != "--stdio" {
-		t.Fatalf("default --stdio should be used when args are not provided: %#v", pythonResolved.Args)
+	if len(pythonResolved.Args) != 1 || pythonResolved.Args[0] != "server" {
+		t.Fatalf("default server argument should be used when args are not provided: %#v", pythonResolved.Args)
 	}
 }
 
@@ -226,6 +263,99 @@ func TestPlatformSelection(t *testing.T) {
 	rustNames := rustAssetNames("aarch64-apple-darwin")
 	if rustNames[0] != "rust-analyzer-aarch64-apple-darwin.gz" {
 		t.Fatalf("wrong rust-analyzer asset candidates: %v", rustNames)
+	}
+	tyCases := map[string]string{
+		"darwin/arm64": "aarch64-apple-darwin",
+		"darwin/amd64": "x86_64-apple-darwin",
+		"linux/amd64":  "x86_64-unknown-linux-gnu",
+		"linux/arm64":  "aarch64-unknown-linux-gnu",
+	}
+	for platform, want := range tyCases {
+		parts := strings.SplitN(platform, "/", 2)
+		got, err := tyTargetTriple(parts[0], parts[1])
+		if err != nil || got != want {
+			t.Fatalf("tyTargetTriple(%s) = %q, %v; want %q", platform, got, err, want)
+		}
+	}
+	if _, err := tyTargetTriple("windows", "amd64"); err == nil {
+		t.Fatalf("unsupported ty platform should return an error")
+	}
+	tyNames := tyAssetNames("aarch64-apple-darwin")
+	if tyNames[0] != "ty-aarch64-apple-darwin.tar.gz" {
+		t.Fatalf("wrong ty asset candidates: %v", tyNames)
+	}
+}
+
+// TestPackageSpecs verifies the exact package specification parser used by native npm packages.
+func TestPackageSpecs(t *testing.T) {
+	for spec, want := range map[string][2]string{
+		"typescript@7.1.2":                               {"typescript", "7.1.2"},
+		"@typescript/typescript-darwin-arm64@7.1.2":      {"@typescript/typescript-darwin-arm64", "7.1.2"},
+		"@typescript/typescript-darwin-arm64@7.1.2-rc.1": {"@typescript/typescript-darwin-arm64", "7.1.2-rc.1"},
+	} {
+		name, version, err := splitPackageSpec(spec)
+		if err != nil || name != want[0] || version != want[1] {
+			t.Fatalf("splitPackageSpec(%q) = %q, %q, %v; want %q, %q", spec, name, version, err, want[0], want[1])
+		}
+	}
+	for _, spec := range []string{"", "typescript", "@7.1.2", "typescript@"} {
+		if _, _, err := splitPackageSpec(spec); err == nil {
+			t.Fatalf("splitPackageSpec(%q) should fail", spec)
+		}
+	}
+	if got, want := npmPackageMetadataURL("@typescript/typescript-darwin-arm64", "7.1.2"),
+		"https://registry.npmjs.org/@typescript%2Ftypescript-darwin-arm64/7.1.2"; got != want {
+		t.Fatalf("npmPackageMetadataURL = %q, want %q", got, want)
+	}
+}
+
+// TestVerifyFileIntegrity verifies that downloaded packages are rejected when their digest differs.
+func TestVerifyFileIntegrity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "package.tgz")
+	content := []byte("deterministic package bytes")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	sha512Sum := sha512.Sum512(content)
+	integrity := "sha512-" + base64.StdEncoding.EncodeToString(sha512Sum[:])
+	if err := verifyFileIntegrity(path, integrity, ""); err != nil {
+		t.Fatalf("valid sha512 integrity rejected: %v", err)
+	}
+	sha1Sum := sha1.Sum(content)
+	if err := verifyFileIntegrity(path, "", fmt.Sprintf("%x", sha1Sum)); err != nil {
+		t.Fatalf("valid sha1 shasum rejected: %v", err)
+	}
+	if err := verifyFileIntegrity(path, "sha512-"+base64.StdEncoding.EncodeToString([]byte("wrong")), ""); err == nil {
+		t.Fatalf("mismatched integrity should be rejected")
+	}
+	if err := verifyFileIntegrity(path, "", ""); err == nil {
+		t.Fatalf("package without integrity information should be rejected")
+	}
+}
+
+// TestManagedOnlyIgnoresPath verifies that the native TypeScript server is never resolved from an
+// unrelated global tsc binary on PATH, while an explicit user configuration still wins.
+func TestManagedOnlyIgnoresPath(t *testing.T) {
+	resolver := NewResolver(filepath.Join(t.TempDir(), "lsp"), nil)
+	if _, err := resolver.Resolve(context.Background(), "typescript"); err == nil {
+		t.Fatalf("typescript should require a managed installation")
+	} else {
+		var lspErr *Error
+		if !errors.As(err, &lspErr) || lspErr.Code != CodeServerNotFound {
+			t.Fatalf("typescript should report server_not_found, got %v", err)
+		}
+	}
+
+	fakeTSC := filepath.Join(t.TempDir(), "tsc")
+	if err := os.WriteFile(fakeTSC, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake tsc: %v", err)
+	}
+	configured := NewResolver(filepath.Join(t.TempDir(), "lsp"), map[string]config.LSPConfig{
+		"typescript": {Command: fakeTSC},
+	})
+	resolved, err := configured.Resolve(context.Background(), "typescript")
+	if err != nil || resolved.Source != SourceConfig || resolved.Command != fakeTSC {
+		t.Fatalf("explicit typescript configuration should still resolve: %+v err=%v", resolved, err)
 	}
 }
 
@@ -559,5 +689,32 @@ func TestLanguageStatus(t *testing.T) {
 	}
 	if !status.Installed || !status.Available || status.Source != SourceManaged || status.Path != path {
 		t.Fatalf("unexpected go status: %+v", status)
+	}
+	if got := strings.Join(status.Aliases, ","); got != "golang" {
+		t.Fatalf("unexpected go aliases: %q", got)
+	}
+	for language, want := range map[string]string{
+		"typescript": "javascript,js,ts",
+		"python":     "py,python3",
+		"rust":       "rs",
+		"cpp":        "c,c++,cc,cxx",
+		"bash":       "sh,shell,shellscript",
+		"yaml":       "yml",
+		"json":       "jsonc",
+		"html":       "htm,xhtml",
+		"css":        "less,scss",
+		"markdown":   "md",
+		"dockerfile": "containerfile,docker",
+		"graphql":    "gql",
+		"vim":        "vimscript",
+	} {
+		definition, _ := DefinitionFor(language)
+		item, err := installer.Status(context.Background(), resolver, definition.ID)
+		if err != nil {
+			t.Fatalf("Status(%s): %v", language, err)
+		}
+		if got := strings.Join(item.Aliases, ","); got != want {
+			t.Fatalf("unexpected %s aliases: got %q want %q", language, got, want)
+		}
 	}
 }

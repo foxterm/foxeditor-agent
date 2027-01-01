@@ -9,7 +9,7 @@ Repository: [github.com/foxterm/foxeditor-agent](https://github.com/foxterm/foxe
 
 FoxEditor Agent is the local loopback companion for the native FoxEditor code editor. FoxEditor performs filesystem, search and Git work itself; the agent supplies only the process-oriented local services that need host access. It multiplexes three capabilities over one token-authenticated QUIC connection on `127.0.0.1`:
 
-1. `system` — handshake, host information, feature flags and environment diagnostics.
+1. `system` — handshake, host information, feature flags, live process load and environment diagnostics.
 2. `lsp` — multi-workspace, multi-language LSP 3.17 stdio process pool, plus language-server installation and management into `~/.foxeditor/lsp/`.
 3. `terminal` — full interactive PTY sessions with dynamic `TIOCSWINSZ` resizing.
 
@@ -46,10 +46,10 @@ The agent targets **macOS (`darwin`) and Linux on `amd64` and `arm64`**, ships a
 - macOS or Linux; `amd64` or `arm64`.
 - Runtime requirements depend on the language servers you install and run:
   - `go` toolchain for installing `gopls`.
-  - Node.js and npm for TypeScript, PHP, Python and the other npm-based servers.
-  - Network access for GitHub Releases (Rust, Lua, clangd) and package downloads.
+  - `Node.js` and `npm` for the optional Node-based servers (PHP, Bash, YAML, JSON, HTML, CSS, Markdown, Dockerfile, Vue, Svelte, GraphQL, Prisma, Vimscript and SQL). The six native servers (Go, TypeScript, Python/`ty`, Rust, clangd and LuaLS) do not need Node.js.
+  - Network access for GitHub Releases (Rust, ty, clangd, LuaLS), the official TypeScript platform package and npm packages.
 
-The daemon itself has no runtime dependency on Go or Node. Those toolchains are only needed by the LSP installer or by the language servers you run.
+The daemon itself has no runtime dependency on Go or Node.js. Those toolchains are only invoked by the installer for the servers that need them.
 
 ## Quick start
 
@@ -212,8 +212,8 @@ Default location: `~/.foxeditor/agent.json`. Set `FOXEDITOR_HOME` to relocate th
       "env": {"GOFLAGS": "-mod=mod"}
     },
     "python": {
-      "command": "/usr/local/bin/pyright-langserver",
-      "args": ["--stdio"]
+      "command": "/usr/local/bin/ty",
+      "args": ["server"]
     }
   }
 }
@@ -302,16 +302,21 @@ Shell PATH discovery loads the user's interactive login Shell (`-ilc`), so nvm, 
 | `info` | `{}` | Same host metadata. |
 | `features` | `{}` | `{"ok": true, "features": {"system": true, "lsp": true, "terminal": true}}`. |
 | `ping` | `{}` | Typed `PingResult` with `ok` and UTC `time`. |
+| `runtime` | `{}` | Typed `RuntimeInfo` with the Agent process's memory, CPU, goroutine and child-session load. |
 | `doctor` | `{}` | Typed `DoctorReport` with platform, shell, tools and language-server statuses. |
 | `resume` | `{sessionId, lastSeq}` | Typed `SessionResumeResult` with `accepted`, sequence bounds, replayed count and missed count. |
 
 Host metadata fields: `agentVersion`, `protocolVersion` (`"1.0"`), `hostname`, `os`, `arch`, `pid`, `startedAt`, `uptimeSeconds`, `features`. The token is never included.
+
+`runtime` fields: `timestamp`, `pid`, `startedAt`, `uptimeSeconds`, `goVersion`, `processors`, `maxProcs`, `goroutines`, `garbageCollections`, `heapObjects`, `heapAllocBytes`, `heapInuseBytes`, `heapSysBytes`, `stackInuseBytes`, `sysBytes`, `peakRSSBytes`, `userCPUSeconds`, `systemCPUSeconds`, `activeConnections`, `languageServers` and `terminalSessions`. Byte counts use the Go runtime's process view; `peakRSSBytes` is the operating system's getrusage high-water mark. Clients poll this action for a live load display.
 
 `system` / `ready` is emitted once per connection. It uses the same fields as `auth`.
 
 ### `lsp` channel
 
 Each LSP session is an independent stdio process. Multiple workspaces and languages can run concurrently on one connection; a session is not shared between clients. The client remains responsible for the LSP `initialize` / `initialized` handshake and all LSP 3.17 semantics.
+
+The native TypeScript server and `ty` advertise `diagnosticProvider`; clients should advertise `textDocument.diagnostic` and request `textDocument/diagnostic` after document changes (LSP 3.17 pull diagnostics). Servers that prefer push diagnostics continue to emit `textDocument/publishDiagnostics`. The bundled FoxEditor client supports both modes.
 
 | Action | Envelope / payload | Result |
 | --- | --- | --- |
@@ -329,6 +334,8 @@ Language server lookup priority:
 2. `~/.foxeditor/lsp/bin/<binary>`.
 3. The login Shell's full `PATH`.
 
+TypeScript skips step 3: a global `tsc` may be an older compiler without the `--lsp` entry point, so its native server is resolved only from an explicit `lsp.typescript` configuration or a managed install.
+
 At most 16 LSP processes may run concurrently on one QUIC connection.
 
 Default arguments:
@@ -336,9 +343,9 @@ Default arguments:
 | Language | Binary | Default args |
 | --- | --- | --- |
 | `go` | `gopls` | none |
-| `typescript` | `typescript-language-server` | `--stdio` |
+| `typescript` | `tsc` | `--lsp --stdio` |
 | `php` | `intelephense` | `--stdio` |
-| `python` | `pyright-langserver` | `--stdio` |
+| `python` | `ty` | `server` |
 | `rust` | `rust-analyzer` | none |
 | `cpp` | `clangd` | none |
 | `lua` | `lua-language-server` | none |
@@ -384,35 +391,35 @@ Installation and management are actions on the LSP channel (the former separate 
 | --- | --- | --- |
 | `install` | Top-level `language` (required). Optional `sessionId` is echoed on progress events. | Blocks until the install finishes. Progress is streamed; the final response is `{"ok": true, "language", "binary", "path", "binaries"}`. |
 | `uninstall` | Top-level `language` (required). | `{"ok": true, "language", "removed": true, "removedPaths": [...]}`. Only managed files are removed. |
-| `languages`, `status` | `{}` | `{"ok": true, "languages": [...]}`. Each entry includes `language`, `name`, `description`, `binary`, `method`, `installed` (managed install present), `available` (resolved through the normal lookup order), `source`, `path`, `defaultArgs`, `requirements`, `repo`. |
+| `languages`, `status` | `{}` | `{"ok": true, "languages": [...]}`. Each entry includes `language`, `aliases`, `name`, `description`, `binary`, `method`, `installed` (managed install present), `available` (resolved through the normal lookup order), `source`, `path`, `defaultArgs`, `requirements`, `repo`. |
 
-Progress events use channel `lsp`, action `progress`, with typed fields `ok`, `language`, `percent`, `status`, `done` and `error` (for example `language: "typescript"`, `percent: 50`, `status: "npm: added 3 packages"`).
+Progress events use channel `lsp`, action `progress`, with typed fields `ok`, `language`, `percent`, `status`, `done` and `error` (for example `language: "typescript"`, `percent: 76`, `status: "Extracting @typescript/typescript-darwin-arm64"`).
 
 `done` is true on the final success or failure event. A failed event also has `"error": "..."`; the request itself still finishes with an `ok: false` error payload. Percentages are monotonic; log-style statuses can repeat the same percentage. Downloads report real byte progress when `Content-Length` is available. Installations of the same language are serialized across the daemon; unrelated languages can run concurrently.
 
 Installation details:
 
 - **Go (`gopls`)**: runs `go install golang.org/x/tools/gopls@latest` with `GOBIN=~/.foxeditor/lsp/bin`.
-- **TypeScript**: `npm install --prefix <staging> --no-audit --no-fund --save-exact typescript-language-server typescript`, isolated under `lsp/npm/typescript`, then atomically moved into place. The wrapper is `lsp/bin/typescript-language-server`.
-- **PHP**: isolated npm install of `intelephense`.
-- **Python**: isolated npm install of `pyright`; wrappers expose both `pyright` and the actual language server command `pyright-langserver`.
-- **Other npm servers**: Bash, YAML, JSON, HTML, CSS, Markdown, Dockerfile, Vue, Svelte, GraphQL, Prisma, Vimscript and SQL use the same isolated npm pipeline under `lsp/npm/<language>`. JSON, HTML, CSS and Markdown share the `vscode-langservers-extracted` package.
-- **SQL**: also installs `vscode-languageserver-protocol@3.17.5`, the last release whose package exports still allow `sql-language-server` to load.
+- **TypeScript / JavaScript**: downloads the official platform package (for example `@typescript/typescript-darwin-arm64@7.1.2`) from the npm registry, verifies its sha512 integrity value, extracts it into `lsp/servers/typescript`, and writes the `lsp/bin/tsc` wrapper. The server is the native TypeScript binary launched as `tsc --lsp --stdio`; npm and Node.js are never executed. The version and platform packages are pinned in the registry so an npm "latest" tag cannot silently select a compiler without an LSP.
+- **PHP**: isolated `npm install` of `intelephense@1.18.5` under `lsp/npm/php`, then an `lsp/bin/intelephense` wrapper.
+- **Python (`ty`)**: downloads the official Astral `ty-<triple>` archive for `darwin/arm64`, `darwin/amd64`, `linux/amd64` or `linux/arm64`, extracts the complete distribution into `lsp/servers/python`, and writes the `lsp/bin/ty` wrapper. The server is launched as `ty server` (stdio).
+- **Other npm servers**: Bash, YAML, JSON, HTML, CSS, Markdown, Dockerfile, Vue, Svelte, GraphQL, Prisma, Vimscript and SQL use the isolated npm pipeline under `lsp/npm/<language>` with exact package versions pinned in the registry. JSON, HTML, CSS and Markdown share `vscode-langservers-extracted@4.10.0`.
+- **SQL**: also installs `vscode-languageserver-protocol@3.17.5`, the last release whose package exports still allow `sql-language-server@1.7.1` to load.
 - **Rust**: downloads the official `rust-analyzer-<triple>.gz` (or `.zip`) from the latest GitHub release for `darwin/arm64`, `darwin/amd64`, `linux/amd64` or `linux/arm64`; `.gz` is unpacked directly into `lsp/bin`.
 - **Lua**: resolves the latest LuaLS release, downloads the platform archive (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`), extracts the complete distribution into `lsp/servers/lua`, and writes a wrapper to the real binary. Adjacent runtime files are preserved.
-- **C/C++**: on `amd64`, downloads the official clangd archive into `lsp/servers/cpp` (keeping its resource directory) and writes `lsp/bin/clangd`. On `arm64`, official clangd archives are not published: macOS uses `xcrun --find clangd` (Xcode Command Line Tools) and then falls back to `brew install llvm`; Linux uses an existing `clangd` and then tries `apt-get`, `dnf`, `yum` or `pacman` (with `sudo -n` when not root). Errors explain the required tool or package.
+- **C/C++ (`clangd`)**: downloads the official clangd archive into `lsp/servers/cpp` (keeping its resource directory) and writes `lsp/bin/clangd`. The current macOS archive is a universal x86_64/arm64 binary, so Apple Silicon uses it directly. The Linux archive is x86_64 only; Linux arm64 uses an existing `clangd` or tries `apt-get`, `dnf`, `yum` or `pacman` (with `sudo -n` when not root). Errors explain the required tool or package.
 
 Managed layout:
 
 ```text
 ~/.foxeditor/lsp/
 ├── bin/       # generated wrappers and directly installed binaries
-├── npm/       # isolated npm prefixes per language
-├── servers/   # extracted release distributions (LuaLS, clangd, rust zip)
+├── npm/       # isolated npm prefixes for Node-based language servers
+├── servers/   # extracted native distributions (TypeScript, ty, clangd, LuaLS, rust zip)
 └── tmp/       # download and staging workspace
 ```
 
-Release downloads are limited to 1 GiB per asset; extraction limits are 2 GiB and 100,000 entries. Archive paths are protected against zip-slip/tar-slip and symlink/hardlink traversal. npm installs are staged first so a failed update does not destroy the previous prefix.
+Release downloads are limited to 1 GiB per asset; extraction limits are 2 GiB and 100,000 entries. Archive paths are protected against zip-slip/tar-slip and symlink/hardlink traversal. Native packages and release archives are staged first so a failed update does not destroy the previous installation. TypeScript platform packages are verified against the npm registry's sha512 integrity value before extraction.
 
 ### `terminal` channel
 
@@ -511,7 +518,7 @@ func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
 SDK surface relevant to the App:
 
 - Client: `connectLocal(port:handler:)`, `setConnectTimeoutMilliseconds`. There is no discovery API and no remote endpoint connect API.
-- System: `host()`, `info()`, `features()`, `ping()`, `doctor()`.
+- System: `host()`, `info()`, `features()`, `ping()`, `runtime()`, `doctor()`.
 - LSP: `startLSP`, `sendLSPMessage`, `stopLSP`, `listLSP`; language-server management keeps the public names `installLanguage`, `uninstallLanguage`, `listInstallerLanguages` and routes them through the LSP channel (`install`, `uninstall`, `languages`).
 - Terminal: `createTerminal`, `sendTerminalInput`, `sendTerminalText`, `resizeTerminal`, `closeTerminal`, `listTerminals`.
 - Events: `channel` is `system`, `lsp` or `terminal`; LSP install progress uses channel `lsp`, action `progress`, with `percent`, `status`, `done` and `errorMessage`. `droppedEvents`/`droppedBytes` report events lost from the SDK's bounded queue.
@@ -568,27 +575,33 @@ Error codes are also used by channel error events (for example `lsp_error`). In 
 | Language | Server | Install method | Notes |
 | --- | --- | --- | --- |
 | `go` | `gopls` | `go install` | Requires Go. `GOBIN` points at `~/.foxeditor/lsp/bin`. |
-| `typescript` | `typescript-language-server` | npm, isolated prefix | Installs the `typescript` dependency in the same prefix. Default arg `--stdio`. |
-| `php` | `intelephense` | npm, isolated prefix | Default arg `--stdio`. |
-| `python` | `pyright-langserver` (Pyright) | npm, isolated prefix | npm package is `pyright`; both `pyright` and `pyright-langserver` wrappers are exposed. Default arg `--stdio`. |
+| `typescript` | `tsc` (native TypeScript 7 LSP) | Official npm platform package, downloaded as a tarball | Pinned to an exact TypeScript release; no npm or Node.js is executed. Launched with `--lsp --stdio`. PATH lookup is disabled; install it or configure `lsp.typescript`. Requires a client that supports LSP 3.17 pull diagnostics (`textDocument/diagnostic`). |
+| `php` | `intelephense` | npm, isolated prefix | Pinned to `intelephense@1.18.5`. Default arg `--stdio`. Requires Node.js/npm. |
+| `python` | `ty` | GitHub Releases | Astral's native type checker and language server. Default subcommand `server`. |
 | `rust` | `rust-analyzer` | GitHub Releases | Official per-OS/arch archives. |
-| `cpp` | `clangd` | GitHub Releases (amd64); Xcode CLT/Homebrew/system packages (arm64) | Official clangd releases currently provide x86_64 archives only. |
+| `cpp` | `clangd` | GitHub Releases | The macOS archive is a universal binary; Linux arm64 uses a system clangd. |
 | `lua` | `lua-language-server` | GitHub Releases | Full LuaLS distribution is preserved. |
-| `bash` | `bash-language-server` | npm, isolated prefix | Default arg `start`. |
-| `yaml` | `yaml-language-server` | npm, isolated prefix | Default arg `--stdio`. |
-| `json` | `vscode-json-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted`. Default arg `--stdio`. |
-| `html` | `vscode-html-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted`. Default arg `--stdio`. |
-| `css` | `vscode-css-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted`. Default arg `--stdio`. |
-| `markdown` | `vscode-markdown-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted`. Default arg `--stdio`. |
-| `dockerfile` | `docker-langserver` | npm, isolated prefix | Default arg `--stdio`. |
-| `vue` | `vue-language-server` | npm, isolated prefix | Default arg `--stdio`. |
-| `svelte` | `svelteserver` | npm, isolated prefix | Default arg `--stdio`. |
-| `graphql` | `graphql-lsp` | npm, isolated prefix | Default args `server -m stream` (stdio transport). |
-| `prisma` | `prisma-language-server` | npm, isolated prefix | Default arg `--stdio`. |
-| `vim` | `vim-language-server` | npm, isolated prefix | Default arg `--stdio`. |
-| `sql` | `sql-language-server` | npm, isolated prefix | Default args `up --method stdio`; pins `vscode-languageserver-protocol@3.17.5`. |
+| `bash` | `bash-language-server` | npm, isolated prefix | Pinned to `bash-language-server@5.8.1`. Default arg `start`. Requires Node.js/npm. |
+| `yaml` | `yaml-language-server` | npm, isolated prefix | Pinned to `yaml-language-server@2.0.0`. Default arg `--stdio`. Requires Node.js/npm. |
+| `json` | `vscode-json-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted@4.10.0`. Default arg `--stdio`. Requires Node.js/npm. |
+| `html` | `vscode-html-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted@4.10.0`. Default arg `--stdio`. Requires Node.js/npm. |
+| `css` | `vscode-css-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted@4.10.0`. Default arg `--stdio`. Requires Node.js/npm. |
+| `markdown` | `vscode-markdown-language-server` | npm, isolated prefix | Package `vscode-langservers-extracted@4.10.0`. Default arg `--stdio`. Requires Node.js/npm. |
+| `dockerfile` | `docker-langserver` | npm, isolated prefix | Package `dockerfile-language-server-nodejs@0.15.0`. Default arg `--stdio`. Requires Node.js/npm. |
+| `vue` | `vue-language-server` | npm, isolated prefix | Package `@vue/language-server@3.4.5`. Default arg `--stdio`. Requires Node.js/npm. |
+| `svelte` | `svelteserver` | npm, isolated prefix | Package `svelte-language-server@0.19.3`. Default arg `--stdio`. Requires Node.js/npm. |
+| `graphql` | `graphql-lsp` | npm, isolated prefix | Package `graphql-language-service-cli@5.0.0`. Default args `server -m stream`. Requires Node.js/npm. |
+| `prisma` | `prisma-language-server` | npm, isolated prefix | Package `@prisma/language-server@31.13.0`. Default arg `--stdio`. Requires Node.js/npm. |
+| `vim` | `vim-language-server` | npm, isolated prefix | Pinned to `vim-language-server@2.3.1`. Default arg `--stdio`. Requires Node.js/npm. |
+| `sql` | `sql-language-server` | npm, isolated prefix | Pins `sql-language-server@1.7.1` plus `vscode-languageserver-protocol@3.17.5`. Default args `up --method stdio`. Requires Node.js/npm. |
 
-The installer is self-contained: release lookup, download, safe extraction, wrapper creation and managed-state listing. Release integrity relies on HTTPS to the configured GitHub repositories; the install script adds optional SHA-256 verification for archives. `doctor` reports each server's final source and path.
+The registry has two tiers. The six native core servers (Go, TypeScript, Python/`ty`, Rust, clangd and LuaLS) ship as standalone executables and need no Node.js. The optional Node-based servers use isolated npm prefixes and require Node.js/npm at install and run time. Every entry speaks LSP 3.17 over stdio.
+
+The Node-based package versions are pinned to current stable releases. Use Node.js 22.18 or newer for the complete set; `graphql-language-service-cli@5.0.0` has the highest engine floor. Any language can be overridden under `lsp.<language>` in `agent.json`.
+
+The `languages` action is the only source of truth for clients. Each entry carries the canonical `language` identifier and every accepted `aliases` value, so an App can map its editor language identifiers without hardcoding a language table. Adding or removing a language on the Agent does not require an App release.
+
+The installer is self-contained: release lookup, download, safe extraction, wrapper creation and managed-state listing. GitHub Release integrity relies on HTTPS; TypeScript platform packages are additionally verified against npm's sha512 integrity value. `doctor` reports each server's final source and path.
 
 ## System service
 
@@ -946,7 +959,7 @@ foxeditor-agent/
 ## Troubleshooting
 
 - **`server_not_found` for a language**: run `foxeditor-agent doctor`, then `foxeditor-agent lsp install <language>`. Verify the server appears with `source=managed` or `source=path` in `lsp list`.
-- **Tools not found when launched as a service**: verify the login Shell PATH with `doctor`. nvm/Homebrew PATH entries usually live in interactive startup files; the agent loads them through `-ilc`. Check the `Shell error` field if the query fails.
+- **Tools not found when launched as a service**: verify the login Shell PATH with `doctor`. nvm, Homebrew, asdf, mise and similar PATH entries usually live in interactive startup files; the agent loads them through `-ilc`. Check the `Shell error` field if the query fails.
 - **Language server uses the wrong binary**: user `lsp` overrides take priority; inspect `source` in the start result. Remove or correct the override, or provide explicit `args`.
 - **Authentication failures / rate limit**: five consecutive failures lock the loopback peer for 60 seconds. The limiter uses the QUIC peer address, not proxy headers.
 - **Port already in use**: another agent instance may be listening on 58920. Stop it, or start this agent with `--port` and update the App's local port.
@@ -954,7 +967,7 @@ foxeditor-agent/
 - **macOS service fails to start**: run `foxeditor-agent service install` without `sudo`, make sure you are logged into the GUI session, and inspect `~/.foxeditor/logs/agent.err.log`.
 - **Linux service fails to start**: run `sudo journalctl -u foxeditor-agent -n 100 --no-pager`; make sure the binary path in the unit still exists and the invoking user has access to it.
 - **`sudo foxeditor-agent` says command not found**: `sudo` resets `PATH`. Run `foxeditor-agent service install` (it re-executes itself with sudo using the absolute path) or run `sudo "$(command -v foxeditor-agent)" service install`.
-- **clangd on arm64**: official upstream archives are x86_64-only. Install Xcode Command Line Tools or `brew install llvm` on macOS; install `clangd` with your package manager on Linux. `lsp install cpp` detects and wraps the available binary.
+- **clangd on Linux arm64**: official upstream Linux archives are x86_64-only. Install `clangd` with your package manager; `lsp install cpp` detects and wraps the available binary. macOS arm64 uses the official universal archive.
 - **Token rotated while the agent is running**: the agent reloads the new token from `agent.json` and closes sessions authenticated with the old token. Existing client Sessions receive `OnClosed` (they do not reconnect with an invalidated token); create a new Session with the new token.
 
 ## License

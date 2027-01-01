@@ -220,6 +220,9 @@ Important Swift-specific details from the generated interface:
 - The diagnostics method is `try session.doctor()` and returns a typed
   `FoxEditorAgentDoctorReport` (`generatedAt`, platform fields, shell details,
   and `toolCount()`/`toolAt(_:)` and `lspCount()`/`lspAt(_:)` collections).
+- The process-load method is `try session.runtime()` and returns a typed
+  `FoxEditorAgentRuntimeInfo` with Go runtime heap/sys bytes, peak RSS, CPU
+  seconds, goroutine count, active connections and child-session counts.
 - Go slices and maps are not exposed. Collection results expose `count()` and
   `at(_:)`; list arguments are built with `FoxEditorAgentStringList`.
 
@@ -328,6 +331,7 @@ let info = try session.info()       // FoxEditorAgentHostInfo
 let features = try session.features()
 let ping = try session.ping()
 let report = try session.doctor()   // typed DoctorReport
+let runtime = try session.runtime() // typed RuntimeInfo: memory, CPU, goroutines and sessions
 ```
 
 `Host()` is populated from the initial ready event. `Info()` refreshes it.
@@ -379,7 +383,10 @@ events with action `progress`; pass a non-empty `sessionID` to correlate them.
 `InstallerList` is exposed through `count()`/`at(index)`. Read
 `InstallerLanguage.summary` for the description; it is named `summary` instead
 of `description` to avoid the `NSObject.description` conflict. `defaultArgs`
-and `requirements` are optional `FoxEditorAgentStringList` values.
+and `requirements` are optional `FoxEditorAgentStringList` values. `aliases` is
+also an optional `FoxEditorAgentStringList`: it lists every other identifier
+the Agent accepts for that language. Map editor language identifiers through
+this catalog instead of compiling a language table into the App.
 
 ### Terminal
 

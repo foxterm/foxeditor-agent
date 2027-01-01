@@ -9,7 +9,7 @@
 
 FoxEditor Agent 是 FoxEditor 原生代码编辑器的本机回环伴随进程。FoxEditor 自行实现文件系统、搜索与 Git 功能；Agent 只提供需要访问本机进程环境的本地服务，通过一条经过 Token 认证的 QUIC 连接在 `127.0.0.1` 上多路复用三项能力：
 
-1. `system` —— 鉴权握手、主机信息、功能开关与环境体检。
+1. `system` —— 鉴权握手、主机信息、功能开关、实时进程负载与环境体检。
 2. `lsp` —— 多工作区、多语言的 LSP 3.17 `stdio` 进程池，以及在 `~/.foxeditor/lsp/` 中安装和管理语言服务器。
 3. `terminal` —— 完整的交互式 PTY 会话，支持 `TIOCSWINSZ` 动态调整窗口。
 
@@ -46,10 +46,10 @@ FoxEditor Agent 是 FoxEditor 原生代码编辑器的本机回环伴随进程�
 - macOS 或 Linux，`amd64` 或 `arm64`。
 - 运行时依赖取决于你安装和运行的语言服务器：
   - `go` 工具链：安装 `gopls`。
-  - Node.js 与 npm：安装 TypeScript、PHP、Python 以及其他 npm 语言服务器。
-  - 网络访问：下载 GitHub Releases（Rust、Lua、clangd）与 npm 包。
+  - `Node.js` 与 `npm`：安装可选的 Node 服务器（PHP、Bash、YAML、JSON、HTML、CSS、Markdown、Dockerfile、Vue、Svelte、GraphQL、Prisma、Vimscript 与 SQL）。六个原生服务器（Go、TypeScript、Python/`ty`、Rust、clangd 与 LuaLS）不需要 Node.js。
+  - 网络访问：下载 GitHub Releases（Rust、ty、clangd、LuaLS）、TypeScript 官方平台包与 npm 包。
 
-守护进程本身运行时不依赖 Go 或 Node；这些工具链只用于 LSP 安装器或运行语言服务器本身。
+守护进程本身运行时不依赖 Go 或 Node.js；这些工具链只在安装需要它们的语言服务器时被调用。
 
 ## 快速开始
 
@@ -212,8 +212,8 @@ vimscript → vim
       "env": {"GOFLAGS": "-mod=mod"}
     },
     "python": {
-      "command": "/usr/local/bin/pyright-langserver",
-      "args": ["--stdio"]
+      "command": "/usr/local/bin/ty",
+      "args": ["server"]
     }
   }
 }
@@ -233,7 +233,7 @@ vimscript → vim
 LSP 覆盖语义：
 
 - `command` 可以是绝对路径、`~/...` 路径、相对路径（相对用户主目录）或登录 PATH 中的命令名。不可用时会退回到托管二进制与登录 PATH，而不是直接失败。
-- 省略 `args` 使用内置默认参数（例如 TypeScript/PHP/Python 的 `--stdio`）；提供 `"args": []` 表示显式不传参数。
+- 省略 `args` 使用内置默认参数（TypeScript 为 `--lsp --stdio`，Python 为 `server`）；提供 `"args": []` 表示显式不传参数。
 - `env` 会合并到继承环境中；如果包含 `env.PATH`，则替换服务器进程的 PATH，否则使用登录 Shell PATH 加上托管 `bin` 目录。
 - `lsp` 在启动时读取；修改后请重启 Agent。
 
@@ -302,16 +302,21 @@ Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使
 | `info` | `{}` | 同上。 |
 | `features` | `{}` | `{"ok": true, "features": {"system": true, "lsp": true, "terminal": true}}`。 |
 | `ping` | `{}` | 类型化 `PingResult`，包含 `ok` 与 UTC `time`。 |
+| `runtime` | `{}` | 类型化 `RuntimeInfo`，包含 Agent 进程的内存、CPU、goroutine 与子会话负载。 |
 | `doctor` | `{}` | 类型化 `DoctorReport`，包含平台、Shell、工具链和语言服务器状态。 |
 | `resume` | `{sessionId, lastSeq}` | 类型化 `SessionResumeResult`，包含 `accepted`、序号范围、重放数量与缺失数量。 |
 
 主机信息字段：`agentVersion`、`protocolVersion`（`"1.0"`）、`hostname`、`os`、`arch`、`pid`、`startedAt`、`uptimeSeconds`、`features`。不包含 Token。
+
+`runtime` 字段：`timestamp`、`pid`、`startedAt`、`uptimeSeconds`、`goVersion`、`processors`、`maxProcs`、`goroutines`、`garbageCollections`、`heapObjects`、`heapAllocBytes`、`heapInuseBytes`、`heapSysBytes`、`stackInuseBytes`、`sysBytes`、`peakRSSBytes`、`userCPUSeconds`、`systemCPUSeconds`、`activeConnections`、`languageServers` 与 `terminalSessions`。字节数使用 Go 运行时视角的进程内存；`peakRSSBytes` 是操作系统 getrusage 的高水位值。客户端可轮询该动作展示实时负载。
 
 `system` / `ready` 每个连接只发送一次，字段与 `auth` 相同。
 
 ### lsp 通道
 
 每个 LSP 会话都是独立的 `stdio` 进程。一条连接可以同时运行多个工作区、多种语言；会话不会在客户端之间共享。客户端负责 LSP 的 `initialize` / `initialized` 握手以及全部 LSP 3.17 语义。
+
+原生 TypeScript 服务器与 `ty` 会声明 `diagnosticProvider`；客户端应声明 `textDocument.diagnostic` 能力，并在文档变化后请求 `textDocument/diagnostic`（LSP 3.17 pull 诊断）。偏好 push 诊断的服务器仍会发送 `textDocument/publishDiagnostics`。内置的 FoxEditor 客户端同时支持两种模式。
 
 | 动作 | 信封/payload | 结果 |
 | --- | --- | --- |
@@ -329,6 +334,8 @@ Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使
 2. `~/.foxeditor/lsp/bin/<binary>`。
 3. 登录 Shell 的完整 `PATH`。
 
+TypeScript 跳过第 3 步：全局 `tsc` 可能是没有 `--lsp` 入口的旧编译器，因此其原生服务器只从显式的 `lsp.typescript` 配置或托管安装解析。
+
 同一条 QUIC 连接最多同时运行 16 个 LSP 进程。
 
 默认参数：
@@ -336,9 +343,9 @@ Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使
 | 语言 | 二进制 | 默认参数 |
 | --- | --- | --- |
 | `go` | `gopls` | 无 |
-| `typescript` | `typescript-language-server` | `--stdio` |
+| `typescript` | `tsc` | `--lsp --stdio` |
 | `php` | `intelephense` | `--stdio` |
-| `python` | `pyright-langserver` | `--stdio` |
+| `python` | `ty` | `server` |
 | `rust` | `rust-analyzer` | 无 |
 | `cpp` | `clangd` | 无 |
 | `lua` | `lua-language-server` | 无 |
@@ -384,35 +391,35 @@ id=1a77... channel=lsp action=message sessionId=go-1 payload={"jsonrpc":"2.0","i
 | --- | --- | --- |
 | `install` | 顶层 `language`（必填）。可选 `sessionId` 会回显到进度事件中。 | 阻塞直到安装结束，同时持续推送进度。最终响应 `{"ok": true, "language", "binary", "path", "binaries"}`。 |
 | `uninstall` | 顶层 `language`（必填）。 | `{"ok": true, "language", "removed": true, "removedPaths": [...]}`。只删除托管文件。 |
-| `languages`、`status` | `{}` | `{"ok": true, "languages": [...]}`。每项包含 `language`、`name`、`description`、`binary`、`method`、`installed`（托管安装是否存在）、`available`（按正常查找顺序是否可用）、`source`、`path`、`defaultArgs`、`requirements`、`repo`。 |
+| `languages`、`status` | `{}` | `{"ok": true, "languages": [...]}`。每项包含 `language`、`aliases`、`name`、`description`、`binary`、`method`、`installed`（托管安装是否存在）、`available`（按正常查找顺序是否可用）、`source`、`path`、`defaultArgs`、`requirements`、`repo`。 |
 
-进度事件使用通道 `lsp`、动作 `progress`，类型化字段为 `ok`、`language`、`percent`、`status`、`done` 与 `error`（例如 `language: "typescript"`、`percent: 50`、`status: "npm: added 3 packages"`）。
+进度事件使用通道 `lsp`、动作 `progress`，类型化字段为 `ok`、`language`、`percent`、`status`、`done` 与 `error`（例如 `language: "typescript"`、`percent: 76`、`status: "Extracting @typescript/typescript-darwin-arm64"`）。
 
 最终成功或失败事件带 `done: true`。失败事件还包含 `error`；请求本身最终仍返回 `ok: false` 的错误负载。百分比单调递增；日志类状态可能重复同一百分比。有 `Content-Length` 时下载报告真实字节进度。同一语言的安装在守护进程内串行化，不同语言可以并行。
 
 安装细节：
 
 - **Go（`gopls`）**：以 `GOBIN=~/.foxeditor/lsp/bin` 执行 `go install golang.org/x/tools/gopls@latest`。
-- **TypeScript**：`npm install --prefix <staging> --no-audit --no-fund --save-exact typescript-language-server typescript`，隔离安装到 `lsp/npm/typescript`，成功后原子移动到位；包装脚本为 `lsp/bin/typescript-language-server`。
-- **PHP**：隔离 npm 安装 `intelephense`。
-- **Python**：隔离 npm 安装 `pyright`；同时暴露 `pyright` 与真正的语言服务器命令 `pyright-langserver`。
-- **其他 npm 服务器**：Bash、YAML、JSON、HTML、CSS、Markdown、Dockerfile、Vue、Svelte、GraphQL、Prisma、Vimscript 与 SQL 沿用同一套隔离 npm 流程，安装到 `lsp/npm/<language>`。JSON、HTML、CSS、Markdown 共享 `vscode-langservers-extracted` 包。
-- **SQL**：同时安装 `vscode-languageserver-protocol@3.17.5`，这是最后一个仍允许 `sql-language-server` 通过旧导出路径加载的版本。
+- **TypeScript / JavaScript**：从 npm registry 下载官方平台包（例如 `@typescript/typescript-darwin-arm64@7.1.2`），校验 sha512 完整性后解压到 `lsp/servers/typescript`，并生成 `lsp/bin/tsc` 包装脚本。服务器是原生 TypeScript 二进制，以 `tsc --lsp --stdio` 启动；全程不执行 npm 或 Node.js。版本与平台包在注册表中固定，避免 npm 的 `latest` 标签静默选中没有 LSP 的编译器版本。
+- **PHP**：在 `lsp/npm/php` 隔离执行 `npm install intelephense@1.18.5`，并生成 `lsp/bin/intelephense` 包装脚本。
+- **Python（`ty`）**：下载 Astral 官方 `ty-<triple>` 归档（`darwin/arm64`、`darwin/amd64`、`linux/amd64`、`linux/arm64`），完整解压到 `lsp/servers/python`，并生成 `lsp/bin/ty` 包装脚本。服务器以 `ty server`（stdio）启动。
+- **其他 npm 服务器**：Bash、YAML、JSON、HTML、CSS、Markdown、Dockerfile、Vue、Svelte、GraphQL、Prisma、Vimscript 与 SQL 沿用隔离 npm 流程，安装到 `lsp/npm/<language>`，包版本在注册表中精确固定。JSON、HTML、CSS、Markdown 共享 `vscode-langservers-extracted@4.10.0`。
+- **SQL**：同时安装 `vscode-languageserver-protocol@3.17.5`，这是最后一个仍允许 `sql-language-server@1.7.1` 通过旧导出路径加载的版本。
 - **Rust**：从最新 GitHub Release 下载对应 `darwin/arm64`、`darwin/amd64`、`linux/amd64` 或 `linux/arm64` 的官方 `rust-analyzer-<triple>.gz`（或 `.zip`）；`.gz` 直接解压到 `lsp/bin`。
 - **Lua**：解析最新 LuaLS 版本，下载平台归档（`darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64`），完整解压到 `lsp/servers/lua`，再为真实二进制创建包装脚本，保留相邻的运行时文件。
-- **C/C++**：`amd64` 下载官方 clangd 归档到 `lsp/servers/cpp`（保留资源目录），并生成 `lsp/bin/clangd`。`arm64` 没有官方发布归档：macOS 先用 `xcrun --find clangd`（Xcode Command Line Tools），再回退到 `brew install llvm`；Linux 先使用现有 `clangd`，再尝试 `apt-get`、`dnf`、`yum` 或 `pacman`（非 root 时使用 `sudo -n`）。错误信息会说明缺少的工具或软件包。
+- **C/C++（`clangd`）**：下载官方 clangd 归档到 `lsp/servers/cpp`（保留资源目录），并生成 `lsp/bin/clangd`。当前 macOS 归档是 x86_64/arm64 通用二进制，Apple Silicon 可直接使用。Linux 归档目前仅 x86_64；Linux arm64 先使用现有 `clangd`，再尝试 `apt-get`、`dnf`、`yum` 或 `pacman`（非 root 时使用 `sudo -n`）。错误信息会说明缺少的工具或软件包。
 
 托管目录：
 
 ```text
 ~/.foxeditor/lsp/
 ├── bin/       # 生成的包装脚本与直接安装的二进制
-├── npm/       # 按语言隔离的 npm 前缀
-├── servers/   # 解压后的完整发行包（LuaLS、clangd、rust zip）
+├── npm/       # 按语言隔离的 Node 服务器 npm 前缀
+├── servers/   # 解压后的原生发行包（TypeScript、ty、clangd、LuaLS、rust zip）
 └── tmp/       # 下载与暂存目录
 ```
 
-单个资产下载上限 1 GiB；解压上限 2 GiB 与 100,000 个条目。归档路径防护覆盖 zip-slip/tar-slip 以及符号链接/硬链接越界。npm 安装先进入暂存目录，失败的更新不会破坏已有前缀。
+单个资产下载上限 1 GiB；解压上限 2 GiB 与 100,000 个条目。归档路径防护覆盖 zip-slip/tar-slip 以及符号链接/硬链接越界。原生包与发行归档先进入暂存目录，失败的更新不会破坏已有安装。TypeScript 平台包在解压前会按 npm registry 的 sha512 完整性值校验。
 
 ### terminal 通道
 
@@ -511,7 +518,7 @@ func openLocalSession(token: String) throws -> FoxEditorAgentSession? {
 App 相关的 SDK 能力：
 
 - Client：`connectLocal(port:handler:)`、`setConnectTimeoutMilliseconds`。不存在发现 API，也不存在远程端点连接 API。
-- System：`host()`、`info()`、`features()`、`ping()`、`doctor()`。
+- System：`host()`、`info()`、`features()`、`ping()`、`runtime()`、`doctor()`。
 - LSP：`startLSP`、`sendLSPMessage`、`stopLSP`、`listLSP`；语言服务器管理保留公开方法名 `installLanguage`、`uninstallLanguage`、`listInstallerLanguages`，但通过 LSP 通道动作 `install`、`uninstall`、`languages` 路由。
 - Terminal：`createTerminal`、`sendTerminalInput`、`sendTerminalText`、`resizeTerminal`、`closeTerminal`、`listTerminals`。
 - 事件：`channel` 为 `system`、`lsp` 或 `terminal`；LSP 安装进度使用通道 `lsp`、动作 `progress`，带 `percent`、`status`、`done`、`errorMessage`。`droppedEvents`/`droppedBytes` 表示 SDK 有界队列丢弃的事件数量与字节数。
@@ -568,27 +575,33 @@ App 相关的 SDK 能力：
 | 语言 | 服务器 | 安装方式 | 说明 |
 | --- | --- | --- | --- |
 | `go` | `gopls` | `go install` | 需要 Go。`GOBIN` 指向 `~/.foxeditor/lsp/bin`。 |
-| `typescript` | `typescript-language-server` | npm 隔离前缀 | 同一前缀中安装 `typescript` 依赖。默认参数 `--stdio`。 |
-| `php` | `intelephense` | npm 隔离前缀 | 默认参数 `--stdio`。 |
-| `python` | `pyright-langserver`（Pyright） | npm 隔离前缀 | npm 包为 `pyright`；同时暴露 `pyright` 与 `pyright-langserver` 包装脚本。默认参数 `--stdio`。 |
+| `typescript` | `tsc`（原生 TypeScript 7 LSP） | 官方 npm 平台包，以 tarball 形式下载 | 固定到精确的 TypeScript 版本；不执行 npm 或 Node.js。以 `--lsp --stdio` 启动。禁用 PATH 查找；需安装或配置 `lsp.typescript`。客户端需支持 LSP 3.17 pull 诊断（`textDocument/diagnostic`）。 |
+| `php` | `intelephense` | npm 隔离前缀 | 固定 `intelephense@1.18.5`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `python` | `ty` | GitHub Releases | Astral 的原生类型检查器与语言服务器。默认子命令 `server`。 |
 | `rust` | `rust-analyzer` | GitHub Releases | 各系统架构的官方归档。 |
-| `cpp` | `clangd` | GitHub Releases（amd64）；Xcode CLT/Homebrew/系统包（arm64） | clangd 官方当前只发布 x86_64 归档。 |
+| `cpp` | `clangd` | GitHub Releases | macOS 归档是通用二进制；Linux arm64 使用系统 clangd。 |
 | `lua` | `lua-language-server` | GitHub Releases | 保留完整 LuaLS 发行包。 |
-| `bash` | `bash-language-server` | npm 隔离前缀 | 默认参数 `start`。 |
-| `yaml` | `yaml-language-server` | npm 隔离前缀 | 默认参数 `--stdio`。 |
-| `json` | `vscode-json-language-server` | npm 隔离前缀 | 包为 `vscode-langservers-extracted`，默认参数 `--stdio`。 |
-| `html` | `vscode-html-language-server` | npm 隔离前缀 | 包为 `vscode-langservers-extracted`，默认参数 `--stdio`。 |
-| `css` | `vscode-css-language-server` | npm 隔离前缀 | 包为 `vscode-langservers-extracted`，默认参数 `--stdio`。 |
-| `markdown` | `vscode-markdown-language-server` | npm 隔离前缀 | 包为 `vscode-langservers-extracted`，默认参数 `--stdio`。 |
-| `dockerfile` | `docker-langserver` | npm 隔离前缀 | 默认参数 `--stdio`。 |
-| `vue` | `vue-language-server` | npm 隔离前缀 | 默认参数 `--stdio`。 |
-| `svelte` | `svelteserver` | npm 隔离前缀 | 默认参数 `--stdio`。 |
-| `graphql` | `graphql-lsp` | npm 隔离前缀 | 默认参数 `server -m stream`（stdio 传输）。 |
-| `prisma` | `prisma-language-server` | npm 隔离前缀 | 默认参数 `--stdio`。 |
-| `vim` | `vim-language-server` | npm 隔离前缀 | 默认参数 `--stdio`。 |
-| `sql` | `sql-language-server` | npm 隔离前缀 | 默认参数 `up --method stdio`；固定 `vscode-languageserver-protocol@3.17.5`。 |
+| `bash` | `bash-language-server` | npm 隔离前缀 | 固定 `bash-language-server@5.8.1`。默认参数 `start`。需要 Node.js/npm。 |
+| `yaml` | `yaml-language-server` | npm 隔离前缀 | 固定 `yaml-language-server@2.0.0`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `json` | `vscode-json-language-server` | npm 隔离前缀 | 包 `vscode-langservers-extracted@4.10.0`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `html` | `vscode-html-language-server` | npm 隔离前缀 | 包 `vscode-langservers-extracted@4.10.0`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `css` | `vscode-css-language-server` | npm 隔离前缀 | 包 `vscode-langservers-extracted@4.10.0`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `markdown` | `vscode-markdown-language-server` | npm 隔离前缀 | 包 `vscode-langservers-extracted@4.10.0`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `dockerfile` | `docker-langserver` | npm 隔离前缀 | 包 `dockerfile-language-server-nodejs@0.15.0`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `vue` | `vue-language-server` | npm 隔离前缀 | 包 `@vue/language-server@3.4.5`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `svelte` | `svelteserver` | npm 隔离前缀 | 包 `svelte-language-server@0.19.3`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `graphql` | `graphql-lsp` | npm 隔离前缀 | 包 `graphql-language-service-cli@5.0.0`。默认参数 `server -m stream`。需要 Node.js/npm。 |
+| `prisma` | `prisma-language-server` | npm 隔离前缀 | 包 `@prisma/language-server@31.13.0`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `vim` | `vim-language-server` | npm 隔离前缀 | 固定 `vim-language-server@2.3.1`。默认参数 `--stdio`。需要 Node.js/npm。 |
+| `sql` | `sql-language-server` | npm 隔离前缀 | 固定 `sql-language-server@1.7.1`，并安装 `vscode-languageserver-protocol@3.17.5`。默认参数 `up --method stdio`。需要 Node.js/npm。 |
 
-安装器是自包含的：发行版解析、下载、安全解压、包装脚本与托管状态列表。发行包完整性依赖到配置的 GitHub 仓库的 HTTPS；安装脚本为归档额外提供可选 SHA-256 校验。`doctor` 会报告每个服务器的最终来源与路径。
+注册表分两层：六个原生核心服务器（Go、TypeScript、Python/`ty`、Rust、clangd 与 LuaLS）以独立可执行文件分发，不需要 Node.js；可选的 Node 服务器使用隔离 npm 前缀，安装和运行时需要 Node.js/npm。所有条目均通过 stdio 提供 LSP 3.17。
+
+Node 服务器的包版本固定到当前稳定版本。要使用完整集合，请使用 Node.js 22.18 或更新版本；`graphql-language-service-cli@5.0.0` 的引擎下限最高。任何语言都可以在 `agent.json` 的 `lsp.<language>` 中覆盖。
+
+`languages` 动作是客户端唯一的事实来源。每项同时给出规范 `language` 标识与所有可接受的 `aliases`，App 可以据此把编辑器自己的语言标识映射到 Agent 语言，无需硬编码语言表。Agent 增加或移除语言不需要发布新的 App。
+
+安装器是自包含的：发行版解析、下载、安全解压、包装脚本与托管状态列表。GitHub Release 完整性依赖 HTTPS；TypeScript 平台包还会按 npm 的 sha512 完整性值校验。`doctor` 会报告每个服务器的最终来源与路径。
 
 ## 系统服务
 
@@ -946,7 +959,7 @@ foxeditor-agent/
 ## 故障排查
 
 - **某语言返回 `server_not_found`**：运行 `foxeditor-agent doctor`，再执行 `foxeditor-agent lsp install <language>`。用 `lsp list` 确认来源为 `source=managed` 或 `source=path`。
-- **作为服务启动后找不到 Go、npm 等工具**：先用 `doctor` 检查登录 Shell PATH。nvm/Homebrew 等通常写在交互式启动文件中，Agent 通过 `-ilc` 加载；查询失败时查看 `Shell error` 字段。
+- **作为服务启动后找不到 Go、Node 等工具**：先用 `doctor` 检查登录 Shell PATH。nvm、Homebrew、asdf、mise 等通常写在交互式启动文件中，Agent 通过 `-ilc` 加载；查询失败时查看 `Shell error` 字段。
 - **语言服务器用错二进制**：用户 `lsp` 覆盖优先；查看启动结果里的 `source`。修改或删除覆盖，或提供明确的 `args`。
 - **鉴权循环 / 被限流**：连续 5 次失败会锁定对端 IP 60 秒，期间新的 QUIC 连接会被拒绝。限流使用 QUIC 对端 IP，不读取代理头。
 - **端口已被占用**：可能已有另一个 Agent 实例监听 58920。停止它，或使用 `--port` 启动并通过 App 更新本机端口。
@@ -954,7 +967,7 @@ foxeditor-agent/
 - **macOS 服务启动失败**：不要加 `sudo`，确认已登录图形会话，并查看 `~/.foxeditor/logs/agent.err.log`。
 - **Linux 服务启动失败**：运行 `sudo journalctl -u foxeditor-agent -n 100 --no-pager`，确认单元中的二进制路径仍然存在且调用用户有权限访问。
 - **`sudo foxeditor-agent` 提示 command not found**：`sudo` 会重置 `PATH`。请直接运行 `foxeditor-agent service install`（程序会以绝对路径自动通过 sudo 重新执行），或执行 `sudo "$(command -v foxeditor-agent)" service install`。
-- **arm64 上的 clangd**：官方归档只有 x86_64。macOS 安装 Xcode Command Line Tools 或 `brew install llvm`；Linux 用系统包管理器安装 `clangd`。`lsp install cpp` 会检测并包装可用二进制。
+- **Linux arm64 上的 clangd**：官方 Linux 归档目前只有 x86_64。请用系统包管理器安装 `clangd`，`lsp install cpp` 会检测并包装可用二进制。macOS arm64 直接使用官方通用归档。
 - **运行中执行了 `token --rotate`**：Agent 会从 `agent.json` 重新加载新 Token，并用旧 Token 认证的会话会被关闭。现有客户端 Session 会收到 `OnClosed`（不会用失效 Token 自动重连）；请用新 Token 创建新的 Session。
 
 ## 许可证

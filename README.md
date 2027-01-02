@@ -91,7 +91,7 @@ The `foxterm/homebrew-tap` repository syncs `Formula/foxeditor.rb` from the late
 
 The formula installs the binary into Homebrew's `bin` directory and does not create or start a service. Run `foxeditor token` and then `foxeditor start` (or `foxeditor service install`) after installation.
 
-After the service is installed, Homebrew upgrades are picked up automatically: the service definition records Homebrew's stable `opt` path and the agent re-execs itself when its executable is replaced. Services installed before v0.3.1 need one `foxeditor service install` to adopt this behavior.
+After the service is installed, Homebrew upgrades are picked up automatically: the service definition records Homebrew's stable `opt` path and the agent re-execs itself when its executable is replaced.
 
 ### Build and run from source
 
@@ -657,7 +657,6 @@ Service definitions invoke `start --auto-restart`. The agent periodically checks
 - Homebrew: `brew upgrade` replaces the target behind the stable `opt` symlink; the running service notices the replacement and restarts onto the new release without a manual `service install`.
 - One-line installer and custom installs: the service records the stable `~/.foxeditor/bin/foxeditor` or the chosen `--prefix`.
 - Manual: `foxeditor service restart` re-renders the service definition from the current executable and restarts it.
-- Migration: services created before v0.3.1 recorded a versioned Cellar path and did not enable the watcher. Run `foxeditor service install` once after upgrading; later upgrades restart automatically.
 - The service manager also restarts the process after a crash: macOS `KeepAlive`, Linux `Restart=on-failure`.
 
 ## Stopping and uninstalling

@@ -47,7 +47,7 @@ tag, a full Xcode installation with matching gomobile/gobind.
 Examples:
   sh scripts/release.sh                 # auto next patch, with confirmation
   sh scripts/release.sh -y              # auto next patch, no confirmation
-  sh scripts/release.sh 0.4.0           # explicit version
+  sh scripts/release.sh 0.2.0           # explicit version
   sh scripts/release.sh --dry-run       # inspect the planned release
 EOF
 }

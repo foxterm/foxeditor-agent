@@ -91,7 +91,7 @@ brew install foxeditor
 
 Formula 只会把二进制安装到 Homebrew 的 `bin` 目录，不会创建或启动服务。安装后请执行 `foxeditor token`，再执行 `foxeditor start`（或 `foxeditor service install`）。
 
-服务安装后，Homebrew 升级会自动生效：服务定义记录 Homebrew 的稳定 `opt` 路径，Agent 在可执行文件被替换后会重新执行自身。在 v0.3.1 之前安装的服务需要执行一次 `foxeditor service install` 来启用这一机制。
+服务安装后，Homebrew 升级会自动生效：服务定义记录 Homebrew 的稳定 `opt` 路径，Agent 在可执行文件被替换后会重新执行自身。
 
 ### 从源码构建并运行
 
@@ -657,7 +657,6 @@ foxeditor service uninstall
 - Homebrew：`brew upgrade` 会替换稳定 `opt` 符号链接指向的目标；运行中的服务发现替换后会自动重启到新版本，无需手动 `service install`。
 - 一行安装脚本与自定义安装：服务记录稳定的 `~/.foxeditor/bin/foxeditor` 或指定的 `--prefix`。
 - 手动操作：`foxeditor service restart` 会根据当前可执行文件重新生成服务定义并重启。
-- 迁移：v0.3.1 之前创建的服务记录了带版本号的 Cellar 路径，且未启用监视器。升级后请执行一次 `foxeditor service install`；之后的升级会自动重启。
 - 崩溃时服务管理器也会重启进程：macOS 使用 `KeepAlive`，Linux 使用 `Restart=on-failure`。
 
 ## 停止与卸载

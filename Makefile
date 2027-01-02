@@ -1,4 +1,4 @@
-# FoxEditor Agent build file.
+# FoxEditor build file.
 # All platform builds use CGO_ENABLED=0 to ensure a truly portable single-binary
 # deliverable.
 
@@ -10,19 +10,19 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)
 
-BINARY := foxeditor-agent
+BINARY := foxeditor
 BIN_DIR := bin
 DIST_DIR := dist
 PREFIX ?= $(HOME)/.foxeditor/bin
 CLIENT_OUTPUT ?= $(DIST_DIR)/FoxEditorAgent.xcframework
-HOMEBREW_FORMULA ?= $(DIST_DIR)/foxeditor-agent.rb
+HOMEBREW_FORMULA ?= $(DIST_DIR)/foxeditor.rb
 
 PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 
 .PHONY: help build cross dist homebrew-formula install test test-race vet fmt fmt-check check clean run client client-tools $(PLATFORMS)
 
 help:
-	@echo "FoxEditor Agent $(VERSION)"
+	@echo "FoxEditor $(VERSION)"
 	@echo ""
 	@echo "Targets:"
 	@echo "  build        Build the agent for the current platform into $(BIN_DIR)/$(BINARY)"
@@ -69,7 +69,7 @@ linux-arm64:
 	$(call build_platform,linux,arm64,linux-arm64)
 
 # Generate consistently named release archives so scripts/install.sh can download
-# them directly by platform. The archive root contains the foxeditor-agent
+# them directly by platform. The archive root contains the foxeditor
 # executable.
 dist: cross
 	@set -e; cd $(DIST_DIR); \

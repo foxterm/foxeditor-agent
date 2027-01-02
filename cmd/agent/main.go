@@ -1,4 +1,4 @@
-// foxeditor-agent is the local loopback companion for FoxEditor. This file
+// foxeditor is the local loopback companion for FoxEditor. This file
 // implements the CLI entry point: start, token, lsp, doctor, service, and
 // version/help.
 package main
@@ -22,10 +22,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/lsp"
-	"github.com/foxterm/foxeditor-agent/internal/server"
-	"github.com/foxterm/foxeditor-agent/internal/service"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/lsp"
+	"github.com/foxterm/foxeditor/internal/server"
+	"github.com/foxterm/foxeditor/internal/service"
 )
 
 // The following variables are injected at build time via -ldflags.
@@ -71,10 +71,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // printUsage prints command-line help.
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `foxeditor-agent - FoxEditor local loopback companion
+	fmt.Fprint(w, `foxeditor - local loopback companion for FoxEditor
 
 Usage:
-  foxeditor-agent <command> [options]
+  foxeditor <command> [options]
 
 Commands:
   start [--host HOST] [--port PORT] [--auto-restart]
@@ -89,7 +89,7 @@ Commands:
   lsp list
         Show installed/available language servers.
   lsp install <language>
-        Install or update a language server; run foxeditor-agent lsp --help
+        Install or update a language server; run foxeditor lsp --help
         for the full language and alias list.
   lsp uninstall <language>
         Remove only agent-managed files for a language.
@@ -110,7 +110,7 @@ Environment:
 
 // printVersion prints build information.
 func printVersion(w io.Writer) {
-	fmt.Fprintf(w, "foxeditor-agent %s (commit %s, built %s, %s/%s)\n", version, commit, buildDate, runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(w, "foxeditor %s (commit %s, built %s, %s/%s)\n", version, commit, buildDate, runtime.GOOS, runtime.GOARCH)
 }
 
 // newFlagSet creates a FlagSet with unified output and error prefixes.
@@ -160,7 +160,7 @@ func runStart(args []string, stderr io.Writer) int {
 	port := fs.Int("port", 0, "listen port (default from agent.json / 58920)")
 	autoRestart := fs.Bool("auto-restart", false, "restart in place when the executable is replaced")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: foxeditor-agent start [--host HOST] [--port PORT] [--auto-restart]")
+		fmt.Fprintln(stderr, "Usage: foxeditor start [--host HOST] [--port PORT] [--auto-restart]")
 		fs.PrintDefaults()
 	}
 	if cont, code := parseFlagSet(fs, args); !cont {
@@ -214,8 +214,8 @@ func runStart(args []string, stderr io.Writer) int {
 		}
 	}
 
-	logger := log.New(stderr, "foxeditor-agent: ", log.LstdFlags)
-	logger.Printf("Config file: %s (use `foxeditor-agent token` to view connection details)", store.Path())
+	logger := log.New(stderr, "foxeditor: ", log.LstdFlags)
+	logger.Printf("Config file: %s (use `foxeditor token` to view connection details)", store.Path())
 	srv, err := server.New(cfg, server.Options{
 		Version:     version,
 		Logger:      logger,
@@ -284,7 +284,7 @@ func runToken(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("token", stderr)
 	rotate := fs.Bool("rotate", false, "generate and persist a new token")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: foxeditor-agent token [--rotate]")
+		fmt.Fprintln(stderr, "Usage: foxeditor token [--rotate]")
 		fs.PrintDefaults()
 	}
 	if cont, code := parseFlagSet(fs, args); !cont {
@@ -410,7 +410,7 @@ func runLSP(args []string, stdout, stderr io.Writer) int {
 
 // printLSPUsage prints help for the lsp subcommands.
 func printLSPUsage(w io.Writer) {
-	fmt.Fprint(w, `Usage: foxeditor-agent lsp <subcommand> [language]
+	fmt.Fprint(w, `Usage: foxeditor lsp <subcommand> [language]
 
 Subcommands:
   list                    List language servers and their install status
@@ -439,7 +439,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("doctor", stderr)
 	asJSON := fs.Bool("json", false, "output JSON")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: foxeditor-agent doctor [--json]")
+		fmt.Fprintln(stderr, "Usage: foxeditor doctor [--json]")
 		fs.PrintDefaults()
 	}
 	if cont, code := parseFlagSet(fs, args); !cont {
@@ -474,7 +474,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 
 // printDoctorReport prints the health report in human-readable form.
 func printDoctorReport(w io.Writer, store *config.Store, report lsp.DoctorReport) {
-	fmt.Fprintln(w, "FoxEditor Agent Doctor")
+	fmt.Fprintln(w, "FoxEditor Doctor")
 	fmt.Fprintln(w, "=======================")
 	fmt.Fprintf(w, "Agent:    %s\n", report.AgentVersion)
 	fmt.Fprintf(w, "Protocol: %s\n", report.ProtocolVersion)
@@ -522,7 +522,7 @@ func printDoctorReport(w io.Writer, store *config.Store, report lsp.DoctorReport
 		fmt.Fprintf(w, "  %s %-11s %-24s source=%s\n", mark, status.Language, status.Binary, source)
 		fmt.Fprintf(w, "            %s\n", path)
 		if !status.Available {
-			fmt.Fprintf(w, "            Install: foxeditor-agent lsp install %s\n", status.Language)
+			fmt.Fprintf(w, "            Install: foxeditor lsp install %s\n", status.Language)
 		}
 	}
 }
@@ -566,7 +566,7 @@ func runServicePlatform(args []string, stdout, stderr io.Writer, goos string, eu
 			return 1
 		}
 		fmt.Fprintf(stdout, "Service installed: %s\n", path)
-		fmt.Fprintln(stdout, "Use `foxeditor-agent token` to view connection details.")
+		fmt.Fprintln(stdout, "Use `foxeditor token` to view connection details.")
 		return 0
 	case "restart":
 		path, err := manager.Restart()
@@ -601,12 +601,12 @@ func runServicePlatform(args []string, stdout, stderr io.Writer, goos string, eu
 
 // runServiceWithSudo re-executes a Linux service install/restart/uninstall
 // through sudo using the absolute binary path. This avoids two common
-// failures: sudo resets PATH, so a user-local foxeditor-agent is not found,
+// failures: sudo resets PATH, so a user-local foxeditor is not found,
 // and the Linux systemd service requires root.
 func runServiceWithSudo(args []string, stdout, stderr io.Writer) int {
 	executable, err := os.Executable()
 	if err != nil {
-		fmt.Fprintf(stderr, "failed to locate the foxeditor-agent executable: %v\n", err)
+		fmt.Fprintf(stderr, "failed to locate the foxeditor executable: %v\n", err)
 		return 1
 	}
 	sudo, err := exec.LookPath("sudo")
@@ -631,10 +631,10 @@ func runServiceWithSudo(args []string, stdout, stderr io.Writer) int {
 
 // printServiceUsage prints help for the service subcommands.
 func printServiceUsage(w io.Writer) {
-	fmt.Fprint(w, `Usage: foxeditor-agent service <install|restart|uninstall|status>
+	fmt.Fprint(w, `Usage: foxeditor service <install|restart|uninstall|status>
 
-macOS:  ~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist (run as the desktop user)
-Linux:  /etc/systemd/system/foxeditor-agent.service (sudo is requested automatically; if invoking sudo manually, pass the absolute binary path)
+macOS:  ~/Library/LaunchAgents/app.foxterm.foxeditor.plist (run as the desktop user)
+Linux:  /etc/systemd/system/foxeditor.service (sudo is requested automatically; if invoking sudo manually, pass the absolute binary path)
 
 restart refreshes the service definition from the current binary and restarts it.
 `)

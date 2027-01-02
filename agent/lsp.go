@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 // LSPStartResult describes a language server process started by StartLSP.

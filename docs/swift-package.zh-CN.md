@@ -2,7 +2,7 @@
 
 [English](swift-package.md) | **简体中文** | [项目 README](../README.zh-CN.md)
 
-本仓库是一个 Swift Package，以预编译 XCFramework 的形式分发 FoxEditor Agent
+本仓库是一个 Swift Package，以预编译 XCFramework 的形式分发 FoxEditorAgent
 Swift SDK。把 `FoxEditorAgent` 库产品加入 iOS 或 macOS target，即可通过
 QUIC 连接本机回环 Agent。这个 package 不编译 Go；只有维护者重新构建仓库中
 提交的 XCFramework 时，才需要 Go、gomobile 和完整 Xcode。
@@ -15,7 +15,7 @@ QUIC 连接本机回环 Agent。这个 package 不编译 Go；只有维护者重
 
 | 项目 | 值 |
 | --- | --- |
-| Package 标识 | `foxeditor-agent` |
+| Package 标识 | `foxeditor` |
 | 库产品 | `FoxEditorAgent` |
 | Swift 模块 | `FoxEditorAgent` |
 | Manifest | `Package.swift`（`swift-tools-version: 6.0`） |
@@ -23,8 +23,8 @@ QUIC 连接本机回环 Agent。这个 package 不编译 Go；只有维护者重
 | 最低部署目标 | iOS 14.0、macOS 14.0 |
 
 使用本地路径依赖时，SwiftPM 使用检出目录名作为 package 标识；如果目录名不是
-`foxeditor-agent`，请在 `.product(package:)` 中使用实际的目录名。Git URL 依赖使用仓库名。
-下文示例假设目录名为 `foxeditor-agent`。
+`foxeditor`，请在 `.product(package:)` 中使用实际的目录名。Git URL 依赖使用仓库名。
+下文示例假设目录名为 `foxeditor`。
 
 ## 环境要求与支持的目标
 
@@ -51,12 +51,12 @@ package 产品的同时再手动链接 XCFramework，否则会重复符号并可
 
 1. 打开 App 工程，选择 **File > Add Package Dependencies...**。
 2. 使用 Git 依赖时输入
-   `https://github.com/foxterm/foxeditor-agent.git`，并选择依赖规则：
+   `https://github.com/foxterm/foxeditor.git`，并选择依赖规则：
    - 仓库存在匹配的版本 Tag 时，可选择 **Up to Next Major Version** 等版本规则；
    - 需要最新源码或固定提交时，选择 **Branch**（`main`）或 **Commit**。没有匹配
      Tag 时，版本规则无法解析。
 
-   使用本地源码时，点击 **Add Local...**，选择 `foxeditor-agent` 目录。
+   使用本地源码时，点击 **Add Local...**，选择 `foxeditor` 目录。
 3. 添加 package，并为 App target 选择 **FoxEditorAgent** 库产品。它会出现在
    **Frameworks, Libraries, and Embedded Content** 中。Xcode 会自动链接这个静态框架，
    不需要手动把它加入 **Embed Frameworks**。
@@ -72,13 +72,13 @@ package 产品的同时再手动链接 XCFramework，否则会重复符号并可
 
 ```swift
 dependencies: [
-    .package(path: "../github/foxeditor-agent"),
+    .package(path: "../github/foxeditor"),
 ],
 targets: [
     .target(
         name: "YourTarget",
         dependencies: [
-            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+            .product(name: "FoxEditorAgent", package: "foxeditor"),
         ]
     ),
 ]
@@ -90,7 +90,7 @@ targets: [
 dependencies: [
     // 跟踪 main；需要固定版本时改用带已有版本 Tag 的 `from:`，或用
     // `revision:` 指定提交哈希。
-    .package(url: "https://github.com/foxterm/foxeditor-agent.git", branch: "main"),
+    .package(url: "https://github.com/foxterm/foxeditor.git", branch: "main"),
 ],
 ```
 
@@ -183,7 +183,7 @@ make client         # 重新构建 dist/FoxEditorAgent.xcframework
 - **`The package product 'FoxEditorAgent' requires minimum platform version 14.0...`**：
   把 App target 的最低部署目标提高到 iOS 14.0 或 macOS 14.0，或者用更低的最低版本
   重新构建 XCFramework。
-- **`No versions of foxeditor-agent satisfy...`**：版本规则需要匹配的 Tag。改用
+- **`No versions of foxeditor satisfy...`**：版本规则需要匹配的 Tag。改用
   `branch: "main"`、具体提交的 `revision:` 或本地路径。
 - **`No such module 'FoxEditorAgent'`**：确认 target 已链接 `FoxEditorAgent` 产品，
   重新解析 package 并清理构建目录；同时确认 Xcode 使用的是 Swift 6.0 工具链。
@@ -191,7 +191,7 @@ make client         # 重新构建 dist/FoxEditorAgent.xcframework
   package 产品同时存在，删除其中一个。
 - **不支持的平台错误**：预编译框架不包含 Mac Catalyst、tvOS、watchOS 与 visionOS 切片。
 - **Manifest 或 Swift tools 版本错误**：升级到 Xcode 16 或更新版本。
-- **回环连接失败**：确认 Agent 正在运行，且 `foxeditor-agent token` 输出的端口与 App 使用的一致。沙盒化 macOS App 需要 `com.apple.security.network.client` entitlement。
+- **回环连接失败**：确认 Agent 正在运行，且 `foxeditor token` 输出的端口与 App 使用的一致。沙盒化 macOS App 需要 `com.apple.security.network.client` entitlement。
 - **检出目录找不到 binary target**：确认检出内容包含
   `dist/FoxEditorAgent.xcframework`（尤其是使用 sparse checkout 时），或执行
   `make client` 重新生成。

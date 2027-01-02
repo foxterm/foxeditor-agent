@@ -12,7 +12,7 @@ import (
 // replacement is noticed by the upgrade watcher.
 func TestWatchExecutableDetectsReplacement(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "foxeditor-agent")
+	path := filepath.Join(dir, "foxeditor")
 	if err := os.WriteFile(path, []byte("old"), 0o755); err != nil {
 		t.Fatalf("write initial binary: %v", err)
 	}
@@ -28,7 +28,7 @@ func TestWatchExecutableDetectsReplacement(t *testing.T) {
 		changed <- struct{}{}
 	})
 
-	replacement := filepath.Join(dir, "foxeditor-agent.new")
+	replacement := filepath.Join(dir, "foxeditor.new")
 	if err := os.WriteFile(replacement, []byte("new"), 0o755); err != nil {
 		t.Fatalf("write replacement binary: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestResolveExecutablePathKeepsSymlink(t *testing.T) {
 	if err := os.WriteFile(target, []byte("binary"), 0o755); err != nil {
 		t.Fatalf("write target: %v", err)
 	}
-	link := filepath.Join(dir, "foxeditor-agent")
+	link := filepath.Join(dir, "foxeditor")
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}

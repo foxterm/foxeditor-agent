@@ -142,7 +142,7 @@ func generate() ([]byte, []byte, error) {
 	now := time.Now()
 	template := x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "FoxEditor Agent"},
+		Subject:               pkix.Name{CommonName: "FoxEditor"},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.AddDate(10, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature,

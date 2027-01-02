@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Local one-command release for foxeditor-agent.
+# Local one-command release for foxeditor.
 #
 # Pushing a new vX.Y.Z tag triggers .github/workflows/release.yml. This script
 # performs the local pre-release checks, rebuilds the Go Mobile XCFramework when
@@ -238,7 +238,7 @@ info "Pushing main..."
 git push origin main
 
 info "Creating and pushing $tag..."
-git tag -a "$tag" -m "FoxEditor Agent $tag"
+git tag -a "$tag" -m "FoxEditor $tag"
 git push origin "$tag"
 
 commit_sha=$(git rev-parse HEAD)
@@ -272,15 +272,15 @@ prerelease=$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)
 [ "$prerelease" = "false" ] || die "release is a prerelease"
 assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
 for name in \
-	foxeditor-agent-darwin-arm64.tar.gz \
-	foxeditor-agent-darwin-arm64.tar.gz.sha256 \
-	foxeditor-agent-darwin-amd64.tar.gz \
-	foxeditor-agent-darwin-amd64.tar.gz.sha256 \
-	foxeditor-agent-linux-arm64.tar.gz \
-	foxeditor-agent-linux-arm64.tar.gz.sha256 \
-	foxeditor-agent-linux-amd64.tar.gz \
-	foxeditor-agent-linux-amd64.tar.gz.sha256 \
-	foxeditor-agent.rb \
+	foxeditor-darwin-arm64.tar.gz \
+	foxeditor-darwin-arm64.tar.gz.sha256 \
+	foxeditor-darwin-amd64.tar.gz \
+	foxeditor-darwin-amd64.tar.gz.sha256 \
+	foxeditor-linux-arm64.tar.gz \
+	foxeditor-linux-arm64.tar.gz.sha256 \
+	foxeditor-linux-amd64.tar.gz \
+	foxeditor-linux-amd64.tar.gz.sha256 \
+	foxeditor.rb \
 	VERSION \
 	SHA256SUMS
 do
@@ -329,7 +329,7 @@ if ! gh run watch "$tap_run" --repo "$tap_repo" --exit-status; then
 	die "the Homebrew tap sync failed; inspect with: gh run view $tap_run --repo $tap_repo"
 fi
 
-if ! formula=$(curl -fsSL "https://raw.githubusercontent.com/$tap_repo/$tap_branch/Formula/foxeditor-agent.rb"); then
+if ! formula=$(curl -fsSL "https://raw.githubusercontent.com/$tap_repo/$tap_branch/Formula/foxeditor.rb"); then
 	die "could not read the Homebrew formula"
 fi
 formula_version=$(printf '%s\n' "$formula" | awk '/^[[:space:]]*version / { value=$2; gsub(/"/, "", value); print value; exit }')

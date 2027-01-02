@@ -1,4 +1,4 @@
-// Package protocol defines the FoxEditor Agent wire envelope, typed channel
+// Package protocol defines the FoxEditor wire envelope, typed channel
 // payloads and authentication messages carried in msgp frames.
 //
 // Server responses reuse the id from the request; server-initiated events carry

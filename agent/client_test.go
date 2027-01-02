@@ -15,11 +15,11 @@ import (
 
 	"github.com/tinylib/msgp/msgp"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/server"
-	"github.com/foxterm/foxeditor-agent/internal/tlsidentity"
-	"github.com/foxterm/foxeditor-agent/internal/transport"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/server"
+	"github.com/foxterm/foxeditor/internal/tlsidentity"
+	"github.com/foxterm/foxeditor/internal/transport"
 )
 
 const clientTestToken = "fxe_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

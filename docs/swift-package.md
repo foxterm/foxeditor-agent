@@ -2,7 +2,7 @@
 
 **English** | [简体中文](swift-package.zh-CN.md) | [Project README](../README.md)
 
-This repository is a Swift Package that distributes the FoxEditor Agent Swift
+This repository is a Swift Package that distributes the FoxEditorAgent Swift
 SDK as a prebuilt XCFramework. Add the `FoxEditorAgent` library product to an
 iOS or macOS target to talk to the local loopback agent over QUIC. The
 package does not compile Go; Go, gomobile and a full Xcode installation are only
@@ -17,7 +17,7 @@ and troubleshooting.
 
 | Item | Value |
 | --- | --- |
-| Package identity | `foxeditor-agent` |
+| Package identity | `foxeditor` |
 | Library product | `FoxEditorAgent` |
 | Swift module | `FoxEditorAgent` |
 | Manifest | `Package.swift` (`swift-tools-version: 6.0`) |
@@ -26,8 +26,8 @@ and troubleshooting.
 
 For a local path dependency, SwiftPM derives the package identity from the
 checkout directory name. Use that name in `.product(package:)` if the directory
-is not named `foxeditor-agent`. A Git URL dependency uses the repository name.
-The examples below assume a checkout named `foxeditor-agent`.
+is not named `foxeditor`. A Git URL dependency uses the repository name.
+The examples below assume a checkout named `foxeditor`.
 
 ## Requirements and supported destinations
 
@@ -57,7 +57,7 @@ also linked; doing both duplicates symbols and can produce
 
 1. Open your app project and choose **File > Add Package Dependencies...**.
 2. For a Git dependency, enter
-   `https://github.com/foxterm/foxeditor-agent.git` and choose a dependency
+   `https://github.com/foxterm/foxeditor.git` and choose a dependency
    rule:
    - use a version rule such as **Up to Next Major Version** when a matching
      version tag exists;
@@ -65,7 +65,7 @@ also linked; doing both duplicates symbols and can produce
      revision. A version rule cannot resolve until a matching tag exists.
 
    For a local checkout, click **Add Local...** and select the
-   `foxeditor-agent` directory instead.
+   `foxeditor` directory instead.
 3. Add the package and select the **FoxEditorAgent** library product for your
    app target. It appears under **Frameworks, Libraries, and Embedded Content**.
    Xcode links the static framework automatically; do not add it to **Embed
@@ -83,13 +83,13 @@ your target:
 
 ```swift
 dependencies: [
-    .package(path: "../github/foxeditor-agent"),
+    .package(path: "../github/foxeditor"),
 ],
 targets: [
     .target(
         name: "YourTarget",
         dependencies: [
-            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+            .product(name: "FoxEditorAgent", package: "foxeditor"),
         ]
     ),
 ]
@@ -101,7 +101,7 @@ For a Git dependency, reference the repository instead of the local path:
 dependencies: [
     // Tracks main. Use `from:` with an existing version tag or `revision:`
     // with a commit hash when you need a fixed version.
-    .package(url: "https://github.com/foxterm/foxeditor-agent.git", branch: "main"),
+    .package(url: "https://github.com/foxterm/foxeditor.git", branch: "main"),
 ],
 ```
 
@@ -206,7 +206,7 @@ Then commit the updated `dist/FoxEditorAgent.xcframework` with the Go changes.
 - **`The package product 'FoxEditorAgent' requires minimum platform version 14.0...`**:
   raise the app target's deployment target to iOS 14.0 or macOS 14.0, or
   rebuild the XCFramework with a lower minimum.
-- **`No versions of foxeditor-agent satisfy...`**: a version rule needs a
+- **`No versions of foxeditor satisfy...`**: a version rule needs a
   matching tag. Use `branch: "main"`, a commit `revision:`, or a local path.
 - **`No such module 'FoxEditorAgent'`**: make sure the `FoxEditorAgent` product
   is linked to the target, resolve the package, and clean the build folder.
@@ -219,7 +219,7 @@ Then commit the updated `dist/FoxEditorAgent.xcframework` with the Go changes.
 - **A checkout cannot find the binary target**: make sure the checkout includes
   `dist/FoxEditorAgent.xcframework`, especially with a sparse checkout, or run
   `make client` to regenerate it.
-- **Loopback connection fails**: confirm the agent is running and `foxeditor-agent token` reports the port the app is using. A sandboxed macOS app needs the `com.apple.security.network.client` entitlement.
+- **Loopback connection fails**: confirm the agent is running and `foxeditor token` reports the port the app is using. A sandboxed macOS app needs the `com.apple.security.network.client` entitlement.
 - **Package updates are not picked up**: reset the package cache in Xcode
   (**File > Packages > Reset Package Caches**) or remove the build directory
   before resolving again.

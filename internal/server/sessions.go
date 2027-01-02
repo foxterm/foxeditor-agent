@@ -8,8 +8,8 @@ import (
 
 	"github.com/tinylib/msgp/msgp"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/transport"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/transport"
 )
 
 const (

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/agent"
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/agent"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 const serverTestToken = "fxe_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

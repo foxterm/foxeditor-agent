@@ -14,26 +14,23 @@ import (
 
 // TestLaunchdServiceIdentity pins the public LaunchAgent identity.
 func TestLaunchdServiceIdentity(t *testing.T) {
-	if LaunchdLabel != "app.foxterm.foxeditor.agent" {
+	if LaunchdLabel != "app.foxterm.foxeditor" {
 		t.Fatalf("unexpected LaunchAgent label: %q", LaunchdLabel)
 	}
-	if LaunchdPlistRel != "Library/LaunchAgents/app.foxterm.foxeditor.agent.plist" {
+	if LaunchdPlistRel != "Library/LaunchAgents/app.foxterm.foxeditor.plist" {
 		t.Fatalf("unexpected LaunchAgent plist path: %q", LaunchdPlistRel)
-	}
-	if legacyLaunchdLabel != "app.foxterm.agent" {
-		t.Fatalf("unexpected legacy LaunchAgent label: %q", legacyLaunchdLabel)
 	}
 }
 
 // TestBuildLaunchdPlist verifies the plist label, program arguments, log paths,
 // and XML escaping.
 func TestBuildLaunchdPlist(t *testing.T) {
-	executable := "/Applications/Fox Editor & Tools/foxeditor-agent"
+	executable := "/Applications/Fox Editor & Tools/foxeditor"
 	home := "/Users/fox user"
 	plist := buildLaunchdPlist(executable, home)
 	checks := []string{
 		"<string>" + LaunchdLabel + "</string>",
-		"<string>/Applications/Fox Editor &amp; Tools/foxeditor-agent</string>",
+		"<string>/Applications/Fox Editor &amp; Tools/foxeditor</string>",
 		"<string>start</string>",
 		"<string>--auto-restart</string>",
 		"<key>RunAtLoad</key>",
@@ -70,18 +67,18 @@ func TestBuildLaunchdPlist(t *testing.T) {
 
 // TestBuildSystemdUnit verifies the systemd unit's user, HOME, and ExecStart quoting.
 func TestBuildSystemdUnit(t *testing.T) {
-	unit := buildSystemdUnit("/opt/Fox Editor/foxeditor-agent", "/home/alice", "alice", "alice")
+	unit := buildSystemdUnit("/opt/Fox Editor/foxeditor", "/home/alice", "alice", "alice")
 	checks := []string{
 		"[Unit]",
-		"Description=FoxEditor Local Agent",
-		"Documentation=https://github.com/foxterm/foxeditor-agent",
+		"Description=FoxEditor Local Service",
+		"Documentation=https://github.com/foxterm/foxeditor",
 		"After=network-online.target",
 		"[Service]",
 		"Type=simple",
 		"User=alice",
 		"Group=alice",
 		`Environment="HOME=/home/alice"`,
-		`ExecStart="/opt/Fox Editor/foxeditor-agent" start --auto-restart`,
+		`ExecStart="/opt/Fox Editor/foxeditor" start --auto-restart`,
 		"Restart=on-failure",
 		"WantedBy=multi-user.target",
 	}
@@ -105,12 +102,12 @@ func TestBuildSystemdUnit(t *testing.T) {
 // survives version upgrades.
 func TestStableExecutablePathMapsHomebrewCellar(t *testing.T) {
 	prefix := t.TempDir()
-	versionDir := filepath.Join(prefix, "Cellar", "foxeditor-agent", "1.2.3")
+	versionDir := filepath.Join(prefix, "Cellar", "foxeditor", "1.2.3")
 	binDir := filepath.Join(versionDir, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	binary := filepath.Join(binDir, "foxeditor-agent")
+	binary := filepath.Join(binDir, "foxeditor")
 	if err := os.WriteFile(binary, []byte("test"), 0o755); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -118,14 +115,14 @@ func TestStableExecutablePathMapsHomebrewCellar(t *testing.T) {
 	if err := os.MkdirAll(optDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll opt: %v", err)
 	}
-	if err := os.Symlink(versionDir, filepath.Join(optDir, "foxeditor-agent")); err != nil {
+	if err := os.Symlink(versionDir, filepath.Join(optDir, "foxeditor")); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
 	resolvedPrefix, err := filepath.EvalSymlinks(prefix)
 	if err != nil {
 		t.Fatalf("EvalSymlinks prefix: %v", err)
 	}
-	want := filepath.Join(resolvedPrefix, "opt", "foxeditor-agent", "bin", "foxeditor-agent")
+	want := filepath.Join(resolvedPrefix, "opt", "foxeditor", "bin", "foxeditor")
 	if got := StableExecutablePath(binary); got != want {
 		t.Fatalf("StableExecutablePath = %q, want %q", got, want)
 	}
@@ -135,7 +132,7 @@ func TestStableExecutablePathMapsHomebrewCellar(t *testing.T) {
 // keep their resolved executable path.
 func TestStableExecutablePathKeepsNonHomebrewPath(t *testing.T) {
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "foxeditor-agent")
+	binary := filepath.Join(dir, "foxeditor")
 	if err := os.WriteFile(binary, []byte("test"), 0o755); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -178,7 +175,7 @@ fi
 	}
 	t.Setenv("PATH", binDir)
 
-	executable := "/opt/homebrew/opt/foxeditor-agent/bin/foxeditor-agent"
+	executable := "/opt/homebrew/opt/foxeditor/bin/foxeditor"
 	manager := &Manager{
 		GOOS:       "darwin",
 		Executable: executable,

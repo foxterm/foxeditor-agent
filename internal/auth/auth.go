@@ -1,4 +1,4 @@
-// Package auth implements the FoxEditor Agent token challenge-response
+// Package auth implements the FoxEditor token challenge-response
 // handshake. It uses only standard-library cryptography and binds the proof to
 // the QUIC TLS connection through an exporter.
 package auth
@@ -13,7 +13,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 const (

@@ -1,13 +1,13 @@
-# FoxEditor Agent
+# FoxEditor
 
 **English** | [简体中文](README.zh-CN.md)
 
-Repository: [github.com/foxterm/foxeditor-agent](https://github.com/foxterm/foxeditor-agent)
+Repository: [github.com/foxterm/foxeditor](https://github.com/foxterm/foxeditor)
 
-[![CI](https://github.com/foxterm/foxeditor-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/foxterm/foxeditor-agent/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/foxterm/foxeditor-agent)](https://github.com/foxterm/foxeditor-agent/releases)
+[![CI](https://github.com/foxterm/foxeditor/actions/workflows/ci.yml/badge.svg)](https://github.com/foxterm/foxeditor/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/foxterm/foxeditor)](https://github.com/foxterm/foxeditor/releases)
 
-FoxEditor Agent is the local loopback companion for the native FoxEditor code editor. FoxEditor performs filesystem, search and Git work itself; the agent supplies only the process-oriented local services that need host access. It multiplexes three capabilities over one token-authenticated QUIC connection on `127.0.0.1`:
+This repository provides the local loopback companion for the native FoxEditor code editor. The editor performs filesystem, search and Git work itself; the agent supplies only the process-oriented local services that need host access. It multiplexes three capabilities over one token-authenticated QUIC connection on `127.0.0.1`:
 
 1. `system` — handshake, host information, feature flags, live process load and environment diagnostics.
 2. `lsp` — multi-workspace, multi-language LSP 3.17 stdio process pool, plus language-server installation and management into `~/.foxeditor/lsp/`.
@@ -56,51 +56,51 @@ The daemon itself has no runtime dependency on Go or Node.js. Those toolchains a
 ### One-line install and upgrade
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash
 ```
 
 Install and start the system service in the same command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --service
 ```
 
-On an interactive terminal the installer first asks for the script language (English or 简体中文), then for the install method: prebuilt binary, source build, or latest release. The prompts read from `/dev/tty`, so they also work when the script is piped into `bash`. For unattended use pass `--lang en|zh` or set `FOXEDITOR_LANG`, and choose a method with `--binary`/`--from-source`/`--release` or their environment variables; without a terminal and without a method option or environment setting, the installer uses `dist/foxeditor-agent-<platform>` when it runs from a checkout that has one, and otherwise the latest release.
+On an interactive terminal the installer first asks for the script language (English or 简体中文), then for the install method: prebuilt binary, source build, or latest release. The prompts read from `/dev/tty`, so they also work when the script is piped into `bash`. For unattended use pass `--lang en|zh` or set `FOXEDITOR_LANG`, and choose a method with `--binary`/`--from-source`/`--release` or their environment variables; without a terminal and without a method option or environment setting, the installer uses `dist/foxeditor-<platform>` when it runs from a checkout that has one, and otherwise the latest release.
 
-For a release install, the installer detects macOS/Linux and amd64/arm64, downloads the latest GitHub Release for the current platform, verifies its SHA-256 checksum and installs to `~/.foxeditor/bin/foxeditor-agent`. Re-running the same command upgrades an existing installation: it compares the installed version with the release's `VERSION` asset, skips the download when already current, and restarts a running service after replacing the binary. Existing `agent.json`, installed language servers and other user data are preserved. A prebuilt binary can be installed with `--binary <path|url>`; source builds use `--from-source` (a local checkout, or an automatic clone when the script is piped).
+For a release install, the installer detects macOS/Linux and amd64/arm64, downloads the latest GitHub Release for the current platform, verifies its SHA-256 checksum and installs to `~/.foxeditor/bin/foxeditor`. Re-running the same command upgrades an existing installation: it compares the installed version with the release's `VERSION` asset, skips the download when already current, and restarts a running service after replacing the binary. Existing `agent.json`, installed language servers and other user data are preserved. A prebuilt binary can be installed with `--binary <path|url>`; source builds use `--from-source` (a local checkout, or an automatic clone when the script is piped).
 
-No Go toolchain is required for a release or prebuilt-binary install. A fresh install prints the connection details; later runs keep the existing configuration, which can be displayed with `foxeditor-agent token`.
+No Go toolchain is required for a release or prebuilt-binary install. A fresh install prints the connection details; later runs keep the existing configuration, which can be displayed with `foxeditor token`.
 
 ### Homebrew
 
 Homebrew installation uses the prebuilt release archives through the custom tap `foxterm/homebrew-tap`. After the tap has been populated by a release, install the formula directly:
 
 ```bash
-brew install foxterm/tap/foxeditor-agent
+brew install foxterm/tap/foxeditor
 ```
 
-That form taps the repository automatically and trusts only this formula. Homebrew 6 and newer requires explicit trust for third-party taps. To use the short form `brew install foxeditor-agent`, tap and trust the formula first:
+That form taps the repository automatically and trusts only this formula. Homebrew 6 and newer requires explicit trust for third-party taps. To use the short form `brew install foxeditor`, tap and trust the formula first:
 
 ```bash
 brew tap foxterm/tap
-brew trust --formula foxterm/tap/foxeditor-agent
-brew install foxeditor-agent
+brew trust --formula foxterm/tap/foxeditor
+brew install foxeditor
 ```
 
-The `foxterm/homebrew-tap` repository syncs `Formula/foxeditor-agent.rb` from the latest release with its own GitHub Actions workflow; see [Homebrew tap](#homebrew-tap). A bare `brew install foxeditor-agent` with no tap or trust is only possible if the formula is accepted into `homebrew-core`, which this project does not currently provide.
+The `foxterm/homebrew-tap` repository syncs `Formula/foxeditor.rb` from the latest release with its own GitHub Actions workflow; see [Homebrew tap](#homebrew-tap). A bare `brew install foxeditor` with no tap or trust is only possible if the formula is accepted into `homebrew-core`, which this project does not currently provide.
 
-The formula installs the binary into Homebrew's `bin` directory and does not create or start a service. Run `foxeditor-agent token` and then `foxeditor-agent start` (or `foxeditor-agent service install`) after installation.
+The formula installs the binary into Homebrew's `bin` directory and does not create or start a service. Run `foxeditor token` and then `foxeditor start` (or `foxeditor service install`) after installation.
 
-After the service is installed, Homebrew upgrades are picked up automatically: the service definition records Homebrew's stable `opt` path and the agent re-execs itself when its executable is replaced. Services installed before v0.3.1 need one `foxeditor-agent service install` to adopt this behavior.
+After the service is installed, Homebrew upgrades are picked up automatically: the service definition records Homebrew's stable `opt` path and the agent re-execs itself when its executable is replaced. Services installed before v0.3.1 need one `foxeditor service install` to adopt this behavior.
 
 ### Build and run from source
 
 ```bash
-git clone https://github.com/foxterm/foxeditor-agent.git
-cd foxeditor-agent
+git clone https://github.com/foxterm/foxeditor.git
+cd foxeditor
 make build
-./bin/foxeditor-agent token
-./bin/foxeditor-agent start
+./bin/foxeditor token
+./bin/foxeditor start
 ```
 
 `token` creates `~/.foxeditor/agent.json` on first use and prints:
@@ -118,12 +118,12 @@ Paste the URI into FoxEditor or configure the host, port and token manually. Ope
 
 ```bash
 # Inspect the environment
-./bin/foxeditor-agent doctor
+./bin/foxeditor doctor
 
 # Manage language servers
-./bin/foxeditor-agent lsp list
-./bin/foxeditor-agent lsp install typescript
-./bin/foxeditor-agent lsp install go
+./bin/foxeditor lsp list
+./bin/foxeditor lsp install typescript
+./bin/foxeditor lsp install go
 ```
 
 To install a local build into `~/.foxeditor/bin` through the installer, run `./scripts/install.sh --from-source [--service]` (requires Go 1.26+). A prebuilt binary can be installed with `./scripts/install.sh --binary <path|url>`.
@@ -137,7 +137,7 @@ To install a local build into `~/.foxeditor/bin` through the installer, run `./s
 - **Loopback only.** The listener binds only `127.0.0.1`, `::1` or `localhost`; a non-loopback `host` is rejected by validation. All connections still use QUIC/TLS 1.3 with token authentication; there is no plaintext loopback exception.
 - **Local TLS identity.** The server certificate is a self-signed ECDSA certificate under `~/.foxeditor/tls/`. The token mutual proof is the trust anchor. This identity is retained across upgrades.
 - **The token is powerful.** Possession allows interactive commands as the agent user through `terminal` and launches language servers through `lsp`. Terminal processes are not sandboxed. Treat the token like an SSH private key.
-- **Rotation.** `foxeditor-agent token --rotate` writes a new token. A running agent watches `agent.json`, switches to the new token and closes connections authenticated with the previous token.
+- **Rotation.** `foxeditor token --rotate` writes a new token. A running agent watches `agent.json`, switches to the new token and closes connections authenticated with the previous token.
 - **Feature switches.** `enable_lsp` and `enable_terminal` disable those channels; requests receive `feature_disabled`. `system` is always available. Language-server installation and management follow `enable_lsp`. Removed legacy fields such as `enable_fs`, `lan` and `mdns` are ignored.
 - **Connection keepalive.** QUIC sends keepalive packets every 15 seconds with a 60-second idle timeout; connection loss triggers cleanup.
 
@@ -152,15 +152,15 @@ TLS identity:
 ## CLI reference
 
 ```text
-foxeditor-agent start [--host HOST] [--port PORT] [--auto-restart]
-foxeditor-agent token [--rotate]
-foxeditor-agent lsp list
-foxeditor-agent lsp install <language>
-foxeditor-agent lsp uninstall <language>
-foxeditor-agent doctor [--json]
-foxeditor-agent service install|restart|uninstall|status
-foxeditor-agent version
-foxeditor-agent help
+foxeditor start [--host HOST] [--port PORT] [--auto-restart]
+foxeditor token [--rotate]
+foxeditor lsp list
+foxeditor lsp install <language>
+foxeditor lsp uninstall <language>
+foxeditor doctor [--json]
+foxeditor service install|restart|uninstall|status
+foxeditor version
+foxeditor help
 ```
 
 | Command | Behavior |
@@ -253,13 +253,13 @@ Startup and persistence:
 | `FOXEDITOR_HOME` | agent, CLI | Overrides `~/.foxeditor` for config, the local TLS identity and LSP installs (service logs remain under the service account's home). |
 | `SHELL` | Shell discovery | Preferred login shell. Falls back to the account database and then `/bin/sh`. |
 | `GITHUB_TOKEN` | LSP installer | Optional token for the GitHub Releases API when resolving tags. Download URLs themselves are public. |
-| `FOXEDITOR_AGENT_PREFIX` | install script | Installation directory. |
-| `FOXEDITOR_AGENT_BINARY` | install script | Prebuilt binary path or HTTP(S) URL. |
-| `FOXEDITOR_AGENT_REPO` | install script | Source repository URL cloned when `--from-source` runs outside a checkout. |
-| `FOXEDITOR_AGENT_SOURCE_REF` | install script | Optional branch or tag to clone for `--from-source`. |
-| `FOXEDITOR_AGENT_RELEASE_URL` | install script | Base URL for release archives, for example `https://github.com/foxterm/foxeditor-agent/releases/latest/download`. |
-| `FOXEDITOR_AGENT_VERSION` | install script | Version string embedded when building from source. |
-| `FOXEDITOR_AGENT_SHA256` | install script | Optional expected SHA-256 for a downloaded binary or archive. |
+| `FOXEDITOR_PREFIX` | install script | Installation directory. |
+| `FOXEDITOR_BINARY` | install script | Prebuilt binary path or HTTP(S) URL. |
+| `FOXEDITOR_REPO` | install script | Source repository URL cloned when `--from-source` runs outside a checkout. |
+| `FOXEDITOR_SOURCE_REF` | install script | Optional branch or tag to clone for `--from-source`. |
+| `FOXEDITOR_RELEASE_URL` | install script | Base URL for release archives, for example `https://github.com/foxterm/foxeditor/releases/latest/download`. |
+| `FOXEDITOR_VERSION` | install script | Version string embedded when building from source. |
+| `FOXEDITOR_SHA256` | install script | Optional expected SHA-256 for a downloaded binary or archive. |
 
 Shell PATH discovery loads the user's interactive login Shell (`-ilc`), so nvm, Homebrew, asdf, mise and similar setups are visible even when the daemon is launched by launchd/systemd. Query results are cached per connection; failures fall back to the process PATH.
 
@@ -479,19 +479,19 @@ The repository root also contains a `Package.swift` that exposes the `FoxEditorA
 
 ```swift
 dependencies: [
-    .package(path: "../github/foxeditor-agent"),
+    .package(path: "../github/foxeditor"),
 ],
 targets: [
     .target(
         name: "YourTarget",
         dependencies: [
-            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+            .product(name: "FoxEditorAgent", package: "foxeditor"),
         ]
     ),
 ]
 ```
 
-The package identity is `foxeditor-agent` and the product is `FoxEditorAgent`. The manifest declares iOS 14.0 and macOS 14.0 and requires the Swift 6.0 tools (Xcode 16 or newer). The XCFramework is checked in under `dist/`, so the package resolves directly from a fresh checkout and can be consumed as a local package or as a Git dependency on this repository. The prebuilt framework covers iOS device, iOS Simulator and macOS; Mac Catalyst, tvOS, watchOS and visionOS are not included. Consumers do not need Go or gomobile. Rebuild it with `make client` and commit the result after changing the Go client.
+The package identity is `foxeditor` and the product is `FoxEditorAgent`. The manifest declares iOS 14.0 and macOS 14.0 and requires the Swift 6.0 tools (Xcode 16 or newer). The XCFramework is checked in under `dist/`, so the package resolves directly from a fresh checkout and can be consumed as a local package or as a Git dependency on this repository. The prebuilt framework covers iOS device, iOS Simulator and macOS; Mac Catalyst, tvOS, watchOS and visionOS are not included. Consumers do not need Go or gomobile. Rebuild it with `make client` and commit the result after changing the Go client.
 
 The default Swift class prefix is `FoxEditorAgent`; the event handler protocol is `FoxEditorAgentEventHandlerProtocol`. The generated initializer `FoxEditorAgentClient(token)` and the top-level `FoxEditorAgentNewClient(token)` are optional. A minimal loopback connection:
 
@@ -610,42 +610,41 @@ The installer is self-contained: release lookup, download, safe extraction, wrap
 ### macOS
 
 ```bash
-foxeditor-agent service install
-foxeditor-agent service restart
-foxeditor-agent service status
-foxeditor-agent service uninstall
+foxeditor service install
+foxeditor service restart
+foxeditor service status
+foxeditor service uninstall
 ```
 
-- Install path: `~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist`.
-- Label: `app.foxterm.foxeditor.agent`.
+- Install path: `~/Library/LaunchAgents/app.foxterm.foxeditor.plist`.
+- Label: `app.foxterm.foxeditor`.
 - ProgramArguments: `<stable agent path> start --auto-restart`.
 - `RunAtLoad` and `KeepAlive` are enabled; `ProcessType` is `Background`.
 - Logs: `~/.foxeditor/logs/agent.out.log` and `~/.foxeditor/logs/agent.err.log`.
 - Run the command as the desktop user. The CLI refuses root/sudo because a root-owned LaunchAgent and config directory would break the user-scoped service.
-- Homebrew installs record the stable `opt` symlink, for example `/opt/homebrew/opt/foxeditor-agent/bin/foxeditor-agent`, instead of the versioned Cellar path.
+- Homebrew installs record the stable `opt` symlink, for example `/opt/homebrew/opt/foxeditor/bin/foxeditor`, instead of the versioned Cellar path.
 - Install writes the plist, runs `launchctl bootout` (ignoring “not loaded”), then `launchctl bootstrap gui/<uid> <plist>` with one retry.
 - Restart rewrites the plist from the current executable and bootstraps it again, so it also migrates an older versioned path.
 - Uninstall boots out the job and removes the plist; logs are retained.
-- Installing or uninstalling also unloads the pre-release `app.foxterm.agent` label and removes its plist, so an upgraded machine cannot run two agents.
-- Status checks the plist and `launchctl print gui/<uid>/app.foxterm.foxeditor.agent`.
+- Status checks the plist and `launchctl print gui/<uid>/app.foxterm.foxeditor`.
 
 ### Linux
 
 ```bash
-foxeditor-agent service install
-foxeditor-agent service restart
-foxeditor-agent service status
-foxeditor-agent service uninstall
+foxeditor service install
+foxeditor service restart
+foxeditor service status
+foxeditor service uninstall
 ```
 
-- Unit path: `/etc/systemd/system/foxeditor-agent.service`.
-- Documentation: `https://github.com/foxterm/foxeditor-agent`.
-- `service install`, `service restart` and `service uninstall` automatically re-execute themselves through `sudo` using the binary's absolute path. If you invoke `sudo` manually, pass the absolute path (`sudo "$(command -v foxeditor-agent)" service install`), because `sudo` resets `PATH` and may not see a user-local install under `~/.foxeditor/bin`.
+- Unit path: `/etc/systemd/system/foxeditor.service`.
+- Documentation: `https://github.com/foxterm/foxeditor`.
+- `service install`, `service restart` and `service uninstall` automatically re-execute themselves through `sudo` using the binary's absolute path. If you invoke `sudo` manually, pass the absolute path (`sudo "$(command -v foxeditor)" service install`), because `sudo` resets `PATH` and may not see a user-local install under `~/.foxeditor/bin`.
 - The elevated service runs as `SUDO_USER` with that user's home and primary group. If invoked directly as root, it runs as root — avoid that unless you intend it. The one-line installer's `--service` mode already uses the absolute path.
 - `Environment="HOME=<target home>"` ensures `~/.foxeditor/agent.json` is the correct user's configuration.
 - Homebrew installs record the stable `opt` symlink instead of the versioned Cellar path.
 - ExecStart: `<stable agent path> start --auto-restart`; `Restart=on-failure`; `RestartSec=3`; `LimitNOFILE=65536`.
-- Install writes the unit, runs `systemctl daemon-reload`, enables it, then runs `systemctl restart foxeditor-agent.service`; a failure rolls back the unit file.
+- Install writes the unit, runs `systemctl daemon-reload`, enables it, then runs `systemctl restart foxeditor.service`; a failure rolls back the unit file.
 - Uninstall runs `systemctl disable --now`, removes the unit, reloads systemd and resets failed state. It is idempotent.
 - Status checks the unit file and `systemctl is-active`.
 
@@ -656,20 +655,20 @@ The systemd unit is generated with escaping for spaces, quotes, `%` specifiers a
 Service definitions invoke `start --auto-restart`. The agent periodically checks its executable; when a package manager replaces it, the server shuts down and the process re-execs the new binary in place. The endpoint returns on the configured address after the new process starts. Active connections, LSP sessions and terminal sessions are dropped, while configuration and installed language servers are preserved.
 
 - Homebrew: `brew upgrade` replaces the target behind the stable `opt` symlink; the running service notices the replacement and restarts onto the new release without a manual `service install`.
-- One-line installer and custom installs: the service records the stable `~/.foxeditor/bin/foxeditor-agent` or the chosen `--prefix`.
-- Manual: `foxeditor-agent service restart` re-renders the service definition from the current executable and restarts it.
-- Migration: services created before v0.3.1 recorded a versioned Cellar path and did not enable the watcher. Run `foxeditor-agent service install` once after upgrading; later upgrades restart automatically.
+- One-line installer and custom installs: the service records the stable `~/.foxeditor/bin/foxeditor` or the chosen `--prefix`.
+- Manual: `foxeditor service restart` re-renders the service definition from the current executable and restarts it.
+- Migration: services created before v0.3.1 recorded a versioned Cellar path and did not enable the watcher. Run `foxeditor service install` once after upgrading; later upgrades restart automatically.
 - The service manager also restarts the process after a crash: macOS `KeepAlive`, Linux `Restart=on-failure`.
 
 ## Stopping and uninstalling
 
-There is no `service stop` subcommand. Use `foxeditor-agent service restart` to restart the installed service, the platform service manager for a temporary stop, or `service uninstall` to stop the agent and remove its auto-start registration. Remove the service before uninstalling the binary; otherwise launchd/systemd keeps trying to start an executable that no longer exists.
+There is no `service stop` subcommand. Use `foxeditor service restart` to restart the installed service, the platform service manager for a temporary stop, or `service uninstall` to stop the agent and remove its auto-start registration. Remove the service before uninstalling the binary; otherwise launchd/systemd keeps trying to start an executable that no longer exists.
 
 ### Restart
 
 ```bash
-foxeditor-agent service restart
-foxeditor-agent service status
+foxeditor service restart
+foxeditor service status
 ```
 
 Restart re-renders the service definition from the current executable, restarts it and is the simplest way to apply a manually replaced binary or changed host/port configuration. Linux requests `sudo` automatically.
@@ -678,35 +677,35 @@ Restart re-renders the service definition from the current executable, restarts 
 
 ```bash
 # macOS, as the desktop user
-launchctl bootout gui/$(id -u)/app.foxterm.foxeditor.agent
+launchctl bootout gui/$(id -u)/app.foxterm.foxeditor
 
 # Linux
-sudo systemctl stop foxeditor-agent
+sudo systemctl stop foxeditor
 ```
 
-The macOS plist stays in `~/Library/LaunchAgents`, so the agent starts again at the next login. An enabled systemd unit starts again at the next boot. Stop a foreground `foxeditor-agent start` with Ctrl-C.
+The macOS plist stays in `~/Library/LaunchAgents`, so the agent starts again at the next login. An enabled systemd unit starts again at the next boot. Stop a foreground `foxeditor start` with Ctrl-C.
 
 ### Remove the service
 
 ```bash
-foxeditor-agent service uninstall
-foxeditor-agent service status
+foxeditor service uninstall
+foxeditor service status
 ```
 
-macOS does not need `sudo`; Linux automatically re-executes the command through `sudo`. `service status` should then report `Installed: false` and `Running: false`. This stops the agent, removes `~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist` or `/etc/systemd/system/foxeditor-agent.service`, and keeps configuration, language servers and logs.
+macOS does not need `sudo`; Linux automatically re-executes the command through `sudo`. `service status` should then report `Installed: false` and `Running: false`. This stops the agent, removes `~/Library/LaunchAgents/app.foxterm.foxeditor.plist` or `/etc/systemd/system/foxeditor.service`, and keeps configuration, language servers and logs.
 
 ### Remove the binary
 
 Homebrew:
 
 ```bash
-brew uninstall foxterm/tap/foxeditor-agent
+brew uninstall foxterm/tap/foxeditor
 ```
 
 One-line installer:
 
 ```bash
-rm -f "${FOXEDITOR_AGENT_PREFIX:-$HOME/.foxeditor/bin}/foxeditor-agent"
+rm -f "${FOXEDITOR_PREFIX:-$HOME/.foxeditor/bin}/foxeditor"
 ```
 
 The install script does not edit shell startup files. If you added the printed `PATH` export manually, remove that line. If you installed to a custom `--prefix`, delete the binary from that directory.
@@ -726,17 +725,17 @@ On macOS, FoxEditor may still keep the saved agent token in the login Keychain; 
 Homebrew on macOS:
 
 ```bash
-foxeditor-agent service uninstall
-foxeditor-agent service status
-brew uninstall foxterm/tap/foxeditor-agent
+foxeditor service uninstall
+foxeditor service status
+brew uninstall foxterm/tap/foxeditor
 rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # optional: also remove token, LSPs and logs
 ```
 
 Homebrew on Linux:
 
 ```bash
-foxeditor-agent service uninstall   # requests sudo automatically
-brew uninstall foxterm/tap/foxeditor-agent
+foxeditor service uninstall   # requests sudo automatically
+brew uninstall foxterm/tap/foxeditor
 rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # optional
 ```
 
@@ -745,17 +744,17 @@ rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # optional
 Canonical one-line install/upgrade:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash
 
 # Also install and start the system service
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --service
 ```
 
 Non-interactive installs and upgrades:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --lang zh
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --lang en --service
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --lang zh
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --lang en --service
 FOXEDITOR_LANG=zh ./scripts/install.sh
 ```
 
@@ -763,17 +762,17 @@ From a checkout:
 
 ```bash
 scripts/install.sh --help
-# Uses dist/foxeditor-agent-<platform> when present; --release forces the latest release
+# Uses dist/foxeditor-<platform> when present; --release forces the latest release
 scripts/install.sh
 scripts/install.sh --from-source --service
-scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
+scripts/install.sh --binary ./dist/foxeditor-darwin-arm64
 ```
 
 Prebuilt binary from a URL, or a source build through the piped script:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --binary https://example.com/foxeditor-agent
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --from-source
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --binary https://example.com/foxeditor
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --from-source
 ```
 
 ### Language selection
@@ -787,32 +786,32 @@ curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/script
 
 ### Install method selection
 
-- When a controlling terminal is available, after the language prompt the script asks: `1) Prebuilt binary`, `2) Build from source`, `3) Download latest release`. Pressing Enter defaults to the prebuilt binary when `dist/foxeditor-agent-<platform>` exists in the checkout, otherwise to the latest release.
-- `--binary <path|url>`, `--from-source` and `--release` skip the method prompt. `FOXEDITOR_AGENT_BINARY` and `FOXEDITOR_AGENT_RELEASE_URL` also select an implicit method.
-- Without a terminal, the script automatically uses `dist/foxeditor-agent-<platform>` when it runs from a checkout that has one; otherwise it uses the latest release.
-- For the prebuilt-binary choice, the interactive prompt accepts a local path or an HTTP(S) URL. If `dist/foxeditor-agent-<platform>` or `bin/foxeditor-agent` exists in the current checkout, it is offered as the default.
-- Source builds use the local checkout when `go.mod` is present; otherwise the script clones `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Go 1.26+ and git (for cloning) are required.
+- When a controlling terminal is available, after the language prompt the script asks: `1) Prebuilt binary`, `2) Build from source`, `3) Download latest release`. Pressing Enter defaults to the prebuilt binary when `dist/foxeditor-<platform>` exists in the checkout, otherwise to the latest release.
+- `--binary <path|url>`, `--from-source` and `--release` skip the method prompt. `FOXEDITOR_BINARY` and `FOXEDITOR_RELEASE_URL` also select an implicit method.
+- Without a terminal, the script automatically uses `dist/foxeditor-<platform>` when it runs from a checkout that has one; otherwise it uses the latest release.
+- For the prebuilt-binary choice, the interactive prompt accepts a local path or an HTTP(S) URL. If `dist/foxeditor-<platform>` or `bin/foxeditor` exists in the current checkout, it is offered as the default.
+- Source builds use the local checkout when `go.mod` is present; otherwise the script clones `FOXEDITOR_REPO` (optionally at `FOXEDITOR_SOURCE_REF`). Go 1.26+ and git (for cloning) are required.
 
 Options: `--lang <en|zh>`, `--binary <path|url>`, `--prefix <dir>`, `--service`, `--no-service`, `--from-source`, `--release`, `--force` (release method), and `-h/--help`.
 
-Environment: `FOXEDITOR_LANG` (script language), `FOXEDITOR_AGENT_PREFIX`, `FOXEDITOR_AGENT_BINARY`, `FOXEDITOR_AGENT_REPO`, `FOXEDITOR_AGENT_SOURCE_REF`, `FOXEDITOR_AGENT_RELEASE_URL`, `FOXEDITOR_AGENT_VERSION`, `FOXEDITOR_AGENT_SHA256`.
+Environment: `FOXEDITOR_LANG` (script language), `FOXEDITOR_PREFIX`, `FOXEDITOR_BINARY`, `FOXEDITOR_REPO`, `FOXEDITOR_SOURCE_REF`, `FOXEDITOR_RELEASE_URL`, `FOXEDITOR_VERSION`, `FOXEDITOR_SHA256`.
 
 Install method details:
 
-1. Local dist binary: when the script runs from a checkout with `dist/foxeditor-agent-<platform>` (for example after `make dist`), that binary is used automatically for non-interactive runs and is the default method in interactive runs. `--release` forces the latest release instead.
-2. `--binary <path|url>`: install the supplied prebuilt binary (always replaces the current one). An HTTP(S) URL is downloaded; a gzip tar archive is extracted and its root `foxeditor-agent` executable is installed. `FOXEDITOR_AGENT_SHA256` can verify the downloaded file.
-3. `--from-source`: build the local checkout when it contains `go.mod`; otherwise clone `FOXEDITOR_AGENT_REPO` (optionally at `FOXEDITOR_AGENT_SOURCE_REF`). Requires Go 1.26+ and git for cloning; version comes from `FOXEDITOR_AGENT_VERSION` (default `0.1.0`).
-4. `FOXEDITOR_AGENT_BINARY`: prebuilt binary path or URL, used when no method flag is given.
-5. Release download: `FOXEDITOR_AGENT_RELEASE_URL` when set, otherwise the official `https://github.com/foxterm/foxeditor-agent/releases/latest/download` directory.
+1. Local dist binary: when the script runs from a checkout with `dist/foxeditor-<platform>` (for example after `make dist`), that binary is used automatically for non-interactive runs and is the default method in interactive runs. `--release` forces the latest release instead.
+2. `--binary <path|url>`: install the supplied prebuilt binary (always replaces the current one). An HTTP(S) URL is downloaded; a gzip tar archive is extracted and its root `foxeditor` executable is installed. `FOXEDITOR_SHA256` can verify the downloaded file.
+3. `--from-source`: build the local checkout when it contains `go.mod`; otherwise clone `FOXEDITOR_REPO` (optionally at `FOXEDITOR_SOURCE_REF`). Requires Go 1.26+ and git for cloning; version comes from `FOXEDITOR_VERSION` (default `0.1.0`).
+4. `FOXEDITOR_BINARY`: prebuilt binary path or URL, used when no method flag is given.
+5. Release download: `FOXEDITOR_RELEASE_URL` when set, otherwise the official `https://github.com/foxterm/foxeditor/releases/latest/download` directory.
 
 A release directory must provide:
 
-- `foxeditor-agent-<os>-<arch>.tar.gz` containing `foxeditor-agent` at the archive root;
-- `foxeditor-agent-<os>-<arch>.tar.gz.sha256` (optional but recommended);
+- `foxeditor-<os>-<arch>.tar.gz` containing `foxeditor` at the archive root;
+- `foxeditor-<os>-<arch>.tar.gz.sha256` (optional but recommended);
 - `VERSION` (used to skip a download when the installed binary is already current);
 - the release workflow additionally publishes `SHA256SUMS` for convenient verification.
 
-Archive verification: `FOXEDITOR_AGENT_SHA256` wins if set; otherwise the `.sha256` sibling is fetched and verified with `sha256sum` or `shasum`. If neither is available the script warns and continues.
+Archive verification: `FOXEDITOR_SHA256` wins if set; otherwise the `.sha256` sibling is fetched and verified with `sha256sum` or `shasum`. If neither is available the script warns and continues.
 
 Automatic upgrade behaviour:
 
@@ -824,12 +823,12 @@ Automatic upgrade behaviour:
 - If a launchd/systemd service is already running, it is restarted after the upgrade. On Linux a restart that would require an interactive password prompt is skipped and the manual `sudo systemctl restart` command is printed. With `--service`, the service is installed/restarted unconditionally.
 - `agent.json`, installed language servers and other user data are never removed.
 
-On a fresh install, the script runs `token` and shows the connection details. If `agent.json` already exists, it is preserved and the script prints where it is kept. On Linux, `--service` uses `sudo` automatically when not root. To point at a fork or mirror, set `FOXEDITOR_AGENT_RELEASE_URL` for releases or `FOXEDITOR_AGENT_REPO` for source builds.
+On a fresh install, the script runs `token` and shows the connection details. If `agent.json` already exists, it is preserved and the script prints where it is kept. On Linux, `--service` uses `sudo` automatically when not root. To point at a fork or mirror, set `FOXEDITOR_RELEASE_URL` for releases or `FOXEDITOR_REPO` for source builds.
 
 ## Building and testing
 
 ```bash
-make build          # current platform → bin/foxeditor-agent
+make build          # current platform → bin/foxeditor
 make cross          # all four platforms → dist/
 make dist           # cross + release archives + .sha256 + VERSION + SHA256SUMS
 make test           # go test ./...
@@ -846,13 +845,13 @@ Source comments, CLI diagnostics, protocol error messages and the default error-
 `make cross` produces:
 
 ```text
-dist/foxeditor-agent-darwin-arm64
-dist/foxeditor-agent-darwin-amd64
-dist/foxeditor-agent-linux-amd64
-dist/foxeditor-agent-linux-arm64
+dist/foxeditor-darwin-arm64
+dist/foxeditor-darwin-amd64
+dist/foxeditor-linux-amd64
+dist/foxeditor-linux-arm64
 ```
 
-`make dist` additionally produces `foxeditor-agent-<os>-<arch>.tar.gz`, per-archive `.sha256` files, `VERSION`, `SHA256SUMS` and the Homebrew formula `foxeditor-agent.rb`. Run `make homebrew-formula` to regenerate the formula from an existing `dist/SHA256SUMS`. Set `VERSION`, `COMMIT` and `BUILD_DATE` to override embedded metadata. All builds use `CGO_ENABLED=0`; versions of Go and dependencies are pinned in `go.mod`/`go.sum`.
+`make dist` additionally produces `foxeditor-<os>-<arch>.tar.gz`, per-archive `.sha256` files, `VERSION`, `SHA256SUMS` and the Homebrew formula `foxeditor.rb`. Run `make homebrew-formula` to regenerate the formula from an existing `dist/SHA256SUMS`. Set `VERSION`, `COMMIT` and `BUILD_DATE` to override embedded metadata. All builds use `CGO_ENABLED=0`; versions of Go and dependencies are pinned in `go.mod`/`go.sum`.
 
 ### CI and releases
 
@@ -867,15 +866,15 @@ The release workflow also uploads the generated Homebrew formula as a release as
 
 ### Homebrew tap
 
-The Homebrew tap lives in `foxterm/homebrew-tap`. Its `.github/workflows/sync-formula.yml` workflow downloads `foxeditor-agent.rb` from the latest release of this repository, commits it as `Formula/foxeditor-agent.rb`, and pushes the update. It runs every six hours and on manual dispatch. Trigger it immediately after a release with:
+The Homebrew tap lives in `foxterm/homebrew-tap`. Its `.github/workflows/sync-formula.yml` workflow downloads `foxeditor.rb` from the latest release of this repository, commits it as `Formula/foxeditor.rb`, and pushes the update. It runs every six hours and on manual dispatch. Trigger it immediately after a release with:
 
 ```bash
 gh workflow run sync-formula.yml -R foxterm/homebrew-tap
 ```
 
-No cross-repository token or secret is required: the tap workflow uses its own repository's `GITHUB_TOKEN` and reads public release assets from this repository. The release workflow must upload the generated `foxeditor-agent.rb` asset, which `make dist` and the release job already do.
+No cross-repository token or secret is required: the tap workflow uses its own repository's `GITHUB_TOKEN` and reads public release assets from this repository. The release workflow must upload the generated `foxeditor.rb` asset, which `make dist` and the release job already do.
 
-The generated formula targets all four release archives (`darwin-arm64`, `darwin-amd64`, `linux-arm64`, `linux-amd64`) with their SHA-256 checksums. Homebrew 6 and newer requires explicit trust for third-party taps, so users should install with `brew install foxterm/tap/foxeditor-agent`, or run `brew tap foxterm/tap`, `brew trust --formula foxterm/tap/foxeditor-agent`, and then `brew install foxeditor-agent`.
+The generated formula targets all four release archives (`darwin-arm64`, `darwin-amd64`, `linux-arm64`, `linux-amd64`) with their SHA-256 checksums. Homebrew 6 and newer requires explicit trust for third-party taps, so users should install with `brew install foxterm/tap/foxeditor`, or run `brew tap foxterm/tap`, `brew trust --formula foxterm/tap/foxeditor`, and then `brew install foxeditor`.
 
 The GitHub Actions workflows currently skip tests; run `make check` and `make test-race` locally before tagging a release. `bash -n scripts/install.sh` and `bash -n scripts/render-homebrew-formula.sh` are also quick local checks.
 
@@ -903,7 +902,7 @@ The test suite is self-contained and does not require network access. It uses te
 ## Project layout
 
 ```text
-foxeditor-agent/
+foxeditor/
 ├── .github/workflows/ci.yml        # cross-build and artifact upload
 ├── .github/workflows/release.yml   # tagged release build and GitHub Release publishing
 ├── LICENSE
@@ -960,15 +959,15 @@ foxeditor-agent/
 
 ## Troubleshooting
 
-- **`server_not_found` for a language**: run `foxeditor-agent doctor`, then `foxeditor-agent lsp install <language>`. Verify the server appears with `source=managed` or `source=path` in `lsp list`.
+- **`server_not_found` for a language**: run `foxeditor doctor`, then `foxeditor lsp install <language>`. Verify the server appears with `source=managed` or `source=path` in `lsp list`.
 - **Tools not found when launched as a service**: verify the login Shell PATH with `doctor`. nvm, Homebrew, asdf, mise and similar PATH entries usually live in interactive startup files; the agent loads them through `-ilc`. Check the `Shell error` field if the query fails.
 - **Language server uses the wrong binary**: user `lsp` overrides take priority; inspect `source` in the start result. Remove or correct the override, or provide explicit `args`.
 - **Authentication failures / rate limit**: five consecutive failures lock the loopback peer for 60 seconds. The limiter uses the QUIC peer address, not proxy headers.
 - **Port already in use**: another agent instance may be listening on 58920. Stop it, or start this agent with `--port` and update the App's local port.
 - **Legacy `agent.json` contains LAN/FS/task fields**: those fields are ignored and removed on the next explicit save; the loopback listener is still the only endpoint.
-- **macOS service fails to start**: run `foxeditor-agent service install` without `sudo`, make sure you are logged into the GUI session, and inspect `~/.foxeditor/logs/agent.err.log`.
-- **Linux service fails to start**: run `sudo journalctl -u foxeditor-agent -n 100 --no-pager`; make sure the binary path in the unit still exists and the invoking user has access to it.
-- **`sudo foxeditor-agent` says command not found**: `sudo` resets `PATH`. Run `foxeditor-agent service install` (it re-executes itself with sudo using the absolute path) or run `sudo "$(command -v foxeditor-agent)" service install`.
+- **macOS service fails to start**: run `foxeditor service install` without `sudo`, make sure you are logged into the GUI session, and inspect `~/.foxeditor/logs/agent.err.log`.
+- **Linux service fails to start**: run `sudo journalctl -u foxeditor -n 100 --no-pager`; make sure the binary path in the unit still exists and the invoking user has access to it.
+- **`sudo foxeditor` says command not found**: `sudo` resets `PATH`. Run `foxeditor service install` (it re-executes itself with sudo using the absolute path) or run `sudo "$(command -v foxeditor)" service install`.
 - **clangd on Linux arm64**: official upstream Linux archives are x86_64-only. Install `clangd` with your package manager; `lsp install cpp` detects and wraps the available binary. macOS arm64 uses the official universal archive.
 - **Token rotated while the agent is running**: the agent reloads the new token from `agent.json` and closes sessions authenticated with the old token. Existing client Sessions receive `OnClosed` (they do not reconnect with an invalidated token); create a new Session with the new token.
 

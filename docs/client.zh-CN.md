@@ -2,7 +2,7 @@
 
 [English](client.md) | **简体中文** | [项目 README](../README.zh-CN.md)
 
-仓库在 `github.com/foxterm/foxeditor-agent/agent` 提供一个 Go 客户端 SDK。该包面向 [Go Mobile](https://pkg.go.dev/golang.org/x/mobile) 编写，通过 `gomobile bind` 绑定为单个 XCFramework，支持 iOS、iOS 模拟器与 macOS。
+仓库在 `github.com/foxterm/foxeditor/agent` 提供一个 Go 客户端 SDK。该包面向 [Go Mobile](https://pkg.go.dev/golang.org/x/mobile) 编写，通过 `gomobile bind` 绑定为单个 XCFramework，支持 iOS、iOS 模拟器与 macOS。
 
 SDK 负责以下协议细节，应用无需重复实现：
 
@@ -112,19 +112,19 @@ XCFramework 的构建仅在本地 macOS 上进行，不包含在 Linux CI 工作
 
 ```swift
 dependencies: [
-    .package(path: "../github/foxeditor-agent"),
+    .package(path: "../github/foxeditor"),
 ],
 targets: [
     .target(
         name: "YourTarget",
         dependencies: [
-            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+            .product(name: "FoxEditorAgent", package: "foxeditor"),
         ]
     ),
 ]
 ```
 
-请根据使用方仓库位置调整相对路径，也可以把本仓库作为 Git 依赖引用。包标识为 `foxeditor-agent`（仓库目录名），产品名为 `FoxEditorAgent`。之后照常 `import FoxEditorAgent`。
+请根据使用方仓库位置调整相对路径，也可以把本仓库作为 Git 依赖引用。包标识为 `foxeditor`（仓库目录名），产品名为 `FoxEditorAgent`。之后照常 `import FoxEditorAgent`。
 
 使用方 target 至少需要支持 iOS 14.0 或 macOS 14.0，以匹配 manifest。manifest 要求 Swift 6.0 工具链（Xcode 16 或更新版本）。在 Xcode 中，通过 **File > Add Package Dependencies...** 添加 Git URL，或通过 **Add Local...** 添加本地检出目录，然后链接 `FoxEditorAgent` 产品。预编译框架包含 iOS 真机、iOS 模拟器与 macOS 切片；不包含 Mac Catalyst、tvOS、watchOS 与 visionOS。不要同时手动添加 XCFramework。
 

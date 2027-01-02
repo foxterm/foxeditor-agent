@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 // TerminalOptions configures CreateTerminal.

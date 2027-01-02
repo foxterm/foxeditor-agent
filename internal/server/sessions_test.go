@@ -14,10 +14,10 @@ import (
 
 	"github.com/tinylib/msgp/msgp"
 
-	"github.com/foxterm/foxeditor-agent/agent"
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/transport"
+	"github.com/foxterm/foxeditor/agent"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/transport"
 )
 
 // TestSessionLSPHelperProcess is a fake language server used by the session

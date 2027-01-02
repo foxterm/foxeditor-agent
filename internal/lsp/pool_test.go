@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
+	"github.com/foxterm/foxeditor/internal/config"
 )
 
 // TestReadLSPFrame verifies exact Content-Length reads and header tolerance.

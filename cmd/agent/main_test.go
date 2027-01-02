@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/lsp"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/lsp"
 )
 
 // TestTokenCommandOutput verifies the token command's output fields, URI, and
@@ -85,7 +85,7 @@ func TestHelpAndUnknownCommand(t *testing.T) {
 	if code := run([]string{"help"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("help should return 0")
 	}
-	if !strings.Contains(stdout.String(), "foxeditor-agent") || !strings.Contains(stdout.String(), "service install|restart|uninstall|status") {
+	if !strings.Contains(stdout.String(), "foxeditor") || !strings.Contains(stdout.String(), "service install|restart|uninstall|status") {
 		t.Fatalf("help output is incomplete:\n%s", stdout.String())
 	}
 	stdout.Reset()
@@ -121,7 +121,7 @@ func TestLSPUsageListsEveryLanguage(t *testing.T) {
 
 // TestRunServiceWithSudoUsesAbsolutePath verifies that Linux service
 // elevation passes the absolute executable path to sudo, so sudo's PATH reset
-// cannot hide a user-local foxeditor-agent install.
+// cannot hide a user-local foxeditor install.
 func TestRunServiceWithSudoUsesAbsolutePath(t *testing.T) {
 	binDir := t.TempDir()
 	sudoPath := filepath.Join(binDir, "sudo")

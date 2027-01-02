@@ -1,13 +1,13 @@
-# FoxEditor Agent
+# FoxEditor
 
 [English](README.md) | **简体中文**
 
-仓库地址：[github.com/foxterm/foxeditor-agent](https://github.com/foxterm/foxeditor-agent)
+仓库地址：[github.com/foxterm/foxeditor](https://github.com/foxterm/foxeditor)
 
-[![CI](https://github.com/foxterm/foxeditor-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/foxterm/foxeditor-agent/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/foxterm/foxeditor-agent)](https://github.com/foxterm/foxeditor-agent/releases)
+[![CI](https://github.com/foxterm/foxeditor/actions/workflows/ci.yml/badge.svg)](https://github.com/foxterm/foxeditor/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/foxterm/foxeditor)](https://github.com/foxterm/foxeditor/releases)
 
-FoxEditor Agent 是 FoxEditor 原生代码编辑器的本机回环伴随进程。FoxEditor 自行实现文件系统、搜索与 Git 功能；Agent 只提供需要访问本机进程环境的本地服务，通过一条经过 Token 认证的 QUIC 连接在 `127.0.0.1` 上多路复用三项能力：
+本仓库提供 FoxEditor 原生代码编辑器的本机回环伴随进程。编辑器自行实现文件系统、搜索与 Git 功能；Agent 只提供需要访问本机进程环境的本地服务，通过一条经过 Token 认证的 QUIC 连接在 `127.0.0.1` 上多路复用三项能力：
 
 1. `system` —— 鉴权握手、主机信息、功能开关、实时进程负载与环境体检。
 2. `lsp` —— 多工作区、多语言的 LSP 3.17 `stdio` 进程池，以及在 `~/.foxeditor/lsp/` 中安装和管理语言服务器。
@@ -56,51 +56,51 @@ FoxEditor Agent 是 FoxEditor 原生代码编辑器的本机回环伴随进程�
 ### 一行命令安装与升级
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash
 ```
 
 在同一条命令中安装并启动系统服务：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --service
 ```
 
-在交互式终端中，安装脚本会先让你选择脚本语言（English 或 简体中文），再选择安装方式：预编译二进制、源码编译或最新 Release。提示通过 `/dev/tty` 读写，因此 `curl … | bash` 管道方式同样可以交互选择。无人值守场景请传入 `--lang en|zh` 或设置 `FOXEDITOR_LANG`，并用 `--binary`/`--from-source`/`--release` 或对应环境变量选择安装方式；无终端且未指定安装方式选项或环境变量时，若在包含 `dist/foxeditor-agent-<platform>` 的源码目录中运行则使用该二进制，否则使用最新 Release。
+在交互式终端中，安装脚本会先让你选择脚本语言（English 或 简体中文），再选择安装方式：预编译二进制、源码编译或最新 Release。提示通过 `/dev/tty` 读写，因此 `curl … | bash` 管道方式同样可以交互选择。无人值守场景请传入 `--lang en|zh` 或设置 `FOXEDITOR_LANG`，并用 `--binary`/`--from-source`/`--release` 或对应环境变量选择安装方式；无终端且未指定安装方式选项或环境变量时，若在包含 `dist/foxeditor-<platform>` 的源码目录中运行则使用该二进制，否则使用最新 Release。
 
-使用 Release 方式时，安装脚本会识别 macOS/Linux 与 amd64/arm64，下载当前平台的最新 GitHub Release，校验 SHA-256 后安装到 `~/.foxeditor/bin/foxeditor-agent`。再次执行同一条命令即可升级：脚本把已安装版本与 Release 的 `VERSION` 资产比较，已是最新时跳过下载，替换二进制后重启正在运行的服务。已有的 `agent.json`、已安装的语言服务器和其他用户数据都会保留。预编译二进制可通过 `--binary <路径|URL>` 安装；源码编译使用 `--from-source`（本地源码目录，管道运行时会自动克隆仓库）。
+使用 Release 方式时，安装脚本会识别 macOS/Linux 与 amd64/arm64，下载当前平台的最新 GitHub Release，校验 SHA-256 后安装到 `~/.foxeditor/bin/foxeditor`。再次执行同一条命令即可升级：脚本把已安装版本与 Release 的 `VERSION` 资产比较，已是最新时跳过下载，替换二进制后重启正在运行的服务。已有的 `agent.json`、已安装的语言服务器和其他用户数据都会保留。预编译二进制可通过 `--binary <路径|URL>` 安装；源码编译使用 `--from-source`（本地源码目录，管道运行时会自动克隆仓库）。
 
-Release 或预编译二进制安装不需要 Go 工具链。全新安装会输出连接信息；后续执行会保留已有配置，可用 `foxeditor-agent token` 查看连接信息。
+Release 或预编译二进制安装不需要 Go 工具链。全新安装会输出连接信息；后续执行会保留已有配置，可用 `foxeditor token` 查看连接信息。
 
 ### Homebrew
 
 Homebrew 通过自定义 Tap `foxterm/homebrew-tap` 复用预编译 Release 归档。Tap 被 Release 填充后，可直接执行：
 
 ```bash
-brew install foxterm/tap/foxeditor-agent
+brew install foxterm/tap/foxeditor
 ```
 
-该命令会自动添加 Tap，并且只信任这个 Formula。Homebrew 6 及以上要求第三方 Tap 显式信任。若想使用短命令 `brew install foxeditor-agent`，请先添加并信任 Formula：
+该命令会自动添加 Tap，并且只信任这个 Formula。Homebrew 6 及以上要求第三方 Tap 显式信任。若想使用短命令 `brew install foxeditor`，请先添加并信任 Formula：
 
 ```bash
 brew tap foxterm/tap
-brew trust --formula foxterm/tap/foxeditor-agent
-brew install foxeditor-agent
+brew trust --formula foxterm/tap/foxeditor
+brew install foxeditor
 ```
 
-`foxterm/homebrew-tap` 通过自己的 GitHub Actions 工作流从最新 Release 同步 Formula，见 [Homebrew Tap](#homebrew-tap)。若既没有 Tap 也不做 trust，则只有 Formula 被 `homebrew-core` 收录后，裸 `brew install foxeditor-agent` 才能工作；本项目目前不提供 core Formula。
+`foxterm/homebrew-tap` 通过自己的 GitHub Actions 工作流从最新 Release 同步 Formula，见 [Homebrew Tap](#homebrew-tap)。若既没有 Tap 也不做 trust，则只有 Formula 被 `homebrew-core` 收录后，裸 `brew install foxeditor` 才能工作；本项目目前不提供 core Formula。
 
-Formula 只会把二进制安装到 Homebrew 的 `bin` 目录，不会创建或启动服务。安装后请执行 `foxeditor-agent token`，再执行 `foxeditor-agent start`（或 `foxeditor-agent service install`）。
+Formula 只会把二进制安装到 Homebrew 的 `bin` 目录，不会创建或启动服务。安装后请执行 `foxeditor token`，再执行 `foxeditor start`（或 `foxeditor service install`）。
 
-服务安装后，Homebrew 升级会自动生效：服务定义记录 Homebrew 的稳定 `opt` 路径，Agent 在可执行文件被替换后会重新执行自身。在 v0.3.1 之前安装的服务需要执行一次 `foxeditor-agent service install` 来启用这一机制。
+服务安装后，Homebrew 升级会自动生效：服务定义记录 Homebrew 的稳定 `opt` 路径，Agent 在可执行文件被替换后会重新执行自身。在 v0.3.1 之前安装的服务需要执行一次 `foxeditor service install` 来启用这一机制。
 
 ### 从源码构建并运行
 
 ```bash
-git clone https://github.com/foxterm/foxeditor-agent.git
-cd foxeditor-agent
+git clone https://github.com/foxterm/foxeditor.git
+cd foxeditor
 make build
-./bin/foxeditor-agent token
-./bin/foxeditor-agent start
+./bin/foxeditor token
+./bin/foxeditor start
 ```
 
 首次执行 `token` 会创建 `~/.foxeditor/agent.json`，并输出：
@@ -118,12 +118,12 @@ URI: foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 位十六进制
 
 ```bash
 # 环境体检
-./bin/foxeditor-agent doctor
+./bin/foxeditor doctor
 
 # 管理语言服务器
-./bin/foxeditor-agent lsp list
-./bin/foxeditor-agent lsp install typescript
-./bin/foxeditor-agent lsp install go
+./bin/foxeditor lsp list
+./bin/foxeditor lsp install typescript
+./bin/foxeditor lsp install go
 ```
 
 如需通过安装器把本地构建安装到 `~/.foxeditor/bin`，请运行 `./scripts/install.sh --from-source [--service]`（需要 Go 1.26+）。已编译好的二进制可通过 `./scripts/install.sh --binary <路径|URL>` 安装。
@@ -137,7 +137,7 @@ URI: foxeditor://connect?host=127.0.0.1&port=58920&token=fxe_<64 位十六进制
 - **仅回环监听。** 监听地址只能是 `127.0.0.1`、`::1` 或 `localhost`；非回环 `host` 会被校验拒绝。所有连接仍使用 QUIC/TLS 1.3 与 Token 认证，不存在明文回环例外。
 - **本机 TLS 身份。** 服务器证书是 `~/.foxeditor/tls/` 下的自签名 ECDSA 证书；Token 双向证明是信任锚，该身份在升级后保留。
 - **Token 权限很大。** 持有 Token 可以通过 `terminal` 以 Agent 用户身份执行交互命令，并通过 `lsp` 启动语言服务器；终端进程没有沙箱隔离。请像对待 SSH 私钥一样对待 Token。
-- **轮换。** `foxeditor-agent token --rotate` 写入新 Token；运行中的 Agent 监听 `agent.json`，切换到新 Token 并关闭使用旧 Token 的已认证连接。
+- **轮换。** `foxeditor token --rotate` 写入新 Token；运行中的 Agent 监听 `agent.json`，切换到新 Token 并关闭使用旧 Token 的已认证连接。
 - **功能开关。** `enable_lsp`、`enable_terminal` 可关闭对应通道，请求会收到 `feature_disabled`；`system` 始终可用。语言服务器安装与管理跟随 `enable_lsp`。已移除的旧字段（如 `enable_fs`、`lan`、`mdns`）会被忽略。
 - **连接保活。** QUIC 每 15 秒发送保活包，空闲超时 60 秒；连接丢失会触发清理。
 
@@ -152,15 +152,15 @@ TLS 身份：
 ## CLI 参考
 
 ```text
-foxeditor-agent start [--host HOST] [--port PORT] [--auto-restart]
-foxeditor-agent token [--rotate]
-foxeditor-agent lsp list
-foxeditor-agent lsp install <language>
-foxeditor-agent lsp uninstall <language>
-foxeditor-agent doctor [--json]
-foxeditor-agent service install|restart|uninstall|status
-foxeditor-agent version
-foxeditor-agent help
+foxeditor start [--host HOST] [--port PORT] [--auto-restart]
+foxeditor token [--rotate]
+foxeditor lsp list
+foxeditor lsp install <language>
+foxeditor lsp uninstall <language>
+foxeditor doctor [--json]
+foxeditor service install|restart|uninstall|status
+foxeditor version
+foxeditor help
 ```
 
 | 命令 | 行为 |
@@ -253,13 +253,13 @@ LSP 覆盖语义：
 | `FOXEDITOR_HOME` | agent、CLI | 覆盖 `~/.foxeditor`，用于配置、本机 TLS 身份与 LSP 安装（服务日志仍位于服务账号的主目录）。 |
 | `SHELL` | Shell 发现 | 首选登录 Shell；回退到账号数据库，再回退到 `/bin/sh`。 |
 | `GITHUB_TOKEN` | LSP 安装器 | 查询 GitHub Releases 时可选使用的 Token；下载 URL 本身是公开的。 |
-| `FOXEDITOR_AGENT_PREFIX` | 安装脚本 | 安装目录。 |
-| `FOXEDITOR_AGENT_BINARY` | 安装脚本 | 预编译二进制路径或 HTTP(S) URL。 |
-| `FOXEDITOR_AGENT_REPO` | 安装脚本 | `--from-source` 在源码目录外运行时要克隆的仓库 URL。 |
-| `FOXEDITOR_AGENT_SOURCE_REF` | 安装脚本 | `--from-source` 可选克隆的分支或标签。 |
-| `FOXEDITOR_AGENT_RELEASE_URL` | 安装脚本 | Release 归档的基础 URL，例如 `https://github.com/foxterm/foxeditor-agent/releases/latest/download`。 |
-| `FOXEDITOR_AGENT_VERSION` | 安装脚本 | 源码构建时嵌入的版本号。 |
-| `FOXEDITOR_AGENT_SHA256` | 安装脚本 | 可选，下载二进制或归档的预期 SHA-256。 |
+| `FOXEDITOR_PREFIX` | 安装脚本 | 安装目录。 |
+| `FOXEDITOR_BINARY` | 安装脚本 | 预编译二进制路径或 HTTP(S) URL。 |
+| `FOXEDITOR_REPO` | 安装脚本 | `--from-source` 在源码目录外运行时要克隆的仓库 URL。 |
+| `FOXEDITOR_SOURCE_REF` | 安装脚本 | `--from-source` 可选克隆的分支或标签。 |
+| `FOXEDITOR_RELEASE_URL` | 安装脚本 | Release 归档的基础 URL，例如 `https://github.com/foxterm/foxeditor/releases/latest/download`。 |
+| `FOXEDITOR_VERSION` | 安装脚本 | 源码构建时嵌入的版本号。 |
+| `FOXEDITOR_SHA256` | 安装脚本 | 可选，下载二进制或归档的预期 SHA-256。 |
 
 Shell PATH 发现会加载用户交互式登录 Shell（`-ilc`），因此即使守护进程由 launchd/systemd 启动，也能看到 nvm、Homebrew、asdf、mise 等配置。查询结果按连接缓存；失败时回退到当前进程 PATH。
 
@@ -479,19 +479,19 @@ import FoxEditorAgent
 
 ```swift
 dependencies: [
-    .package(path: "../github/foxeditor-agent"),
+    .package(path: "../github/foxeditor"),
 ],
 targets: [
     .target(
         name: "YourTarget",
         dependencies: [
-            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+            .product(name: "FoxEditorAgent", package: "foxeditor"),
         ]
     ),
 ]
 ```
 
-包标识为 `foxeditor-agent`，产品名为 `FoxEditorAgent`。manifest 声明 iOS 14.0 与 macOS 14.0，并要求 Swift 6.0 工具链（Xcode 16 或更新版本）。XCFramework 已提交在 `dist/` 下，因此新克隆的仓库可直接解析该 package，并可作为本地包或指向本仓库的 Git 依赖使用。预编译框架包含 iOS 真机、iOS 模拟器与 macOS 切片；不包含 Mac Catalyst、tvOS、watchOS 与 visionOS。使用方不需要 Go 或 gomobile。修改 Go 客户端后请用 `make client` 重新构建并提交结果。
+包标识为 `foxeditor`，产品名为 `FoxEditorAgent`。manifest 声明 iOS 14.0 与 macOS 14.0，并要求 Swift 6.0 工具链（Xcode 16 或更新版本）。XCFramework 已提交在 `dist/` 下，因此新克隆的仓库可直接解析该 package，并可作为本地包或指向本仓库的 Git 依赖使用。预编译框架包含 iOS 真机、iOS 模拟器与 macOS 切片；不包含 Mac Catalyst、tvOS、watchOS 与 visionOS。使用方不需要 Go 或 gomobile。修改 Go 客户端后请用 `make client` 重新构建并提交结果。
 
 默认 Swift 类前缀为 `FoxEditorAgent`，事件处理器协议为 `FoxEditorAgentEventHandlerProtocol`。生成的构造器 `FoxEditorAgentClient(token)` 与顶层函数 `FoxEditorAgentNewClient(token)` 都是可选的。最小回环连接示例：
 
@@ -610,42 +610,41 @@ Node 服务器的包版本固定到当前稳定版本。要使用完整集合，
 ### macOS
 
 ```bash
-foxeditor-agent service install
-foxeditor-agent service restart
-foxeditor-agent service status
-foxeditor-agent service uninstall
+foxeditor service install
+foxeditor service restart
+foxeditor service status
+foxeditor service uninstall
 ```
 
-- 安装路径：`~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist`。
-- Label：`app.foxterm.foxeditor.agent`。
+- 安装路径：`~/Library/LaunchAgents/app.foxterm.foxeditor.plist`。
+- Label：`app.foxterm.foxeditor`。
 - ProgramArguments：`<Agent 稳定路径> start --auto-restart`。
 - 开启 `RunAtLoad` 与 `KeepAlive`，`ProcessType` 为 `Background`。
 - 日志：`~/.foxeditor/logs/agent.out.log` 与 `~/.foxeditor/logs/agent.err.log`。
 - 请以桌面登录用户执行，不要使用 root/sudo；root 所有的 LaunchAgent 与配置目录会破坏用户级服务。
-- Homebrew 安装会记录稳定的 `opt` 符号链接，例如 `/opt/homebrew/opt/foxeditor-agent/bin/foxeditor-agent`，而不是带版本号的 Cellar 路径。
+- Homebrew 安装会记录稳定的 `opt` 符号链接，例如 `/opt/homebrew/opt/foxeditor/bin/foxeditor`，而不是带版本号的 Cellar 路径。
 - 安装会写入 plist，执行 `launchctl bootout`（忽略“未加载”错误），再执行 `launchctl bootstrap gui/<uid> <plist>`（失败时重试一次）。
 - 重启会根据当前可执行文件重写 plist 并重新 bootstrap，因此也能迁移旧的带版本号路径。
 - 卸载会 bootout 并删除 plist，日志保留。
-- 安装或卸载时还会卸载预发布阶段的 `app.foxterm.agent` 标签并删除其 plist，避免升级后的机器同时运行两个 Agent。
-- 状态查询检查 plist 与 `launchctl print gui/<uid>/app.foxterm.foxeditor.agent`。
+- 状态查询检查 plist 与 `launchctl print gui/<uid>/app.foxterm.foxeditor`。
 
 ### Linux
 
 ```bash
-foxeditor-agent service install
-foxeditor-agent service restart
-foxeditor-agent service status
-foxeditor-agent service uninstall
+foxeditor service install
+foxeditor service restart
+foxeditor service status
+foxeditor service uninstall
 ```
 
-- 单元路径：`/etc/systemd/system/foxeditor-agent.service`。
-- Documentation：`https://github.com/foxterm/foxeditor-agent`。
-- `service install`、`service restart` 与 `service uninstall` 会自动使用二进制的绝对路径通过 `sudo` 重新执行。若手动调用 `sudo`，请传递绝对路径（`sudo "$(command -v foxeditor-agent)" service install`），因为 `sudo` 会重置 `PATH`，可能找不到安装在 `~/.foxeditor/bin` 下的用户级二进制。
+- 单元路径：`/etc/systemd/system/foxeditor.service`。
+- Documentation：`https://github.com/foxterm/foxeditor`。
+- `service install`、`service restart` 与 `service uninstall` 会自动使用二进制的绝对路径通过 `sudo` 重新执行。若手动调用 `sudo`，请传递绝对路径（`sudo "$(command -v foxeditor)" service install`），因为 `sudo` 会重置 `PATH`，可能找不到安装在 `~/.foxeditor/bin` 下的用户级二进制。
 - 提权后的服务以 `SUDO_USER` 身份、该用户的主目录和主组运行；直接以 root 调用则以 root 运行——除非确有必要，否则不要这样做。一行安装脚本的 `--service` 模式已经使用绝对路径。
 - `Environment="HOME=<目标用户主目录>"` 保证读取正确的 `~/.foxeditor/agent.json`。
 - Homebrew 安装会记录稳定的 `opt` 符号链接，而不是带版本号的 Cellar 路径。
 - ExecStart：`<Agent 稳定路径> start --auto-restart`；`Restart=on-failure`；`RestartSec=3`；`LimitNOFILE=65536`。
-- 安装写入单元后执行 `systemctl daemon-reload`、`systemctl enable foxeditor-agent.service`，再执行 `systemctl restart foxeditor-agent.service`；失败时会回滚单元文件。
+- 安装写入单元后执行 `systemctl daemon-reload`、`systemctl enable foxeditor.service`，再执行 `systemctl restart foxeditor.service`；失败时会回滚单元文件。
 - 卸载执行 `systemctl disable --now`、删除单元、reload systemd 并 reset failed，可重复执行。
 - 状态查询检查单元文件与 `systemctl is-active`。
 
@@ -656,20 +655,20 @@ foxeditor-agent service uninstall
 服务定义会传入 `start --auto-restart`。Agent 会定期检查自身可执行文件；包管理器替换文件后，服务端关闭，进程原地重新执行新二进制。新进程启动后会在配置的地址上重新监听。活动连接、LSP 会话和终端会话会断开，配置和已安装语言服务器会保留。
 
 - Homebrew：`brew upgrade` 会替换稳定 `opt` 符号链接指向的目标；运行中的服务发现替换后会自动重启到新版本，无需手动 `service install`。
-- 一行安装脚本与自定义安装：服务记录稳定的 `~/.foxeditor/bin/foxeditor-agent` 或指定的 `--prefix`。
-- 手动操作：`foxeditor-agent service restart` 会根据当前可执行文件重新生成服务定义并重启。
-- 迁移：v0.3.1 之前创建的服务记录了带版本号的 Cellar 路径，且未启用监视器。升级后请执行一次 `foxeditor-agent service install`；之后的升级会自动重启。
+- 一行安装脚本与自定义安装：服务记录稳定的 `~/.foxeditor/bin/foxeditor` 或指定的 `--prefix`。
+- 手动操作：`foxeditor service restart` 会根据当前可执行文件重新生成服务定义并重启。
+- 迁移：v0.3.1 之前创建的服务记录了带版本号的 Cellar 路径，且未启用监视器。升级后请执行一次 `foxeditor service install`；之后的升级会自动重启。
 - 崩溃时服务管理器也会重启进程：macOS 使用 `KeepAlive`，Linux 使用 `Restart=on-failure`。
 
 ## 停止与卸载
 
-没有单独的 `service stop` 子命令。可以用 `foxeditor-agent service restart` 重启已安装的服务，用平台服务管理器临时停止，或用 `service uninstall` 停止服务并移除自动启动注册。请先移除服务再卸载二进制，否则 launchd/systemd 仍会尝试启动已经不存在的程序。
+没有单独的 `service stop` 子命令。可以用 `foxeditor service restart` 重启已安装的服务，用平台服务管理器临时停止，或用 `service uninstall` 停止服务并移除自动启动注册。请先移除服务再卸载二进制，否则 launchd/systemd 仍会尝试启动已经不存在的程序。
 
 ### 重启
 
 ```bash
-foxeditor-agent service restart
-foxeditor-agent service status
+foxeditor service restart
+foxeditor service status
 ```
 
 重启会根据当前可执行文件重新生成服务定义并启动，是应用手动替换的二进制或修改 host/port 配置的最简单方式。Linux 会自动请求 `sudo`。
@@ -678,35 +677,35 @@ foxeditor-agent service status
 
 ```bash
 # macOS，以桌面登录用户执行
-launchctl bootout gui/$(id -u)/app.foxterm.foxeditor.agent
+launchctl bootout gui/$(id -u)/app.foxterm.foxeditor
 
 # Linux
-sudo systemctl stop foxeditor-agent
+sudo systemctl stop foxeditor
 ```
 
-macOS 的 plist 仍在 `~/Library/LaunchAgents`，下次登录后会再次启动；Linux 上已启用的单元会在下次开机时再次启动。前台运行的 `foxeditor-agent start` 用 Ctrl-C 停止。
+macOS 的 plist 仍在 `~/Library/LaunchAgents`，下次登录后会再次启动；Linux 上已启用的单元会在下次开机时再次启动。前台运行的 `foxeditor start` 用 Ctrl-C 停止。
 
 ### 移除服务
 
 ```bash
-foxeditor-agent service uninstall
-foxeditor-agent service status
+foxeditor service uninstall
+foxeditor service status
 ```
 
-macOS 不需要 `sudo`；Linux 会自动通过 `sudo` 重新执行。随后 `service status` 应显示 `Installed: false` 与 `Running: false`。该命令会停止 Agent，删除 `~/Library/LaunchAgents/app.foxterm.foxeditor.agent.plist` 或 `/etc/systemd/system/foxeditor-agent.service`，但会保留配置、语言服务器和日志。
+macOS 不需要 `sudo`；Linux 会自动通过 `sudo` 重新执行。随后 `service status` 应显示 `Installed: false` 与 `Running: false`。该命令会停止 Agent，删除 `~/Library/LaunchAgents/app.foxterm.foxeditor.plist` 或 `/etc/systemd/system/foxeditor.service`，但会保留配置、语言服务器和日志。
 
 ### 移除二进制
 
 Homebrew：
 
 ```bash
-brew uninstall foxterm/tap/foxeditor-agent
+brew uninstall foxterm/tap/foxeditor
 ```
 
 一行安装脚本：
 
 ```bash
-rm -f "${FOXEDITOR_AGENT_PREFIX:-$HOME/.foxeditor/bin}/foxeditor-agent"
+rm -f "${FOXEDITOR_PREFIX:-$HOME/.foxeditor/bin}/foxeditor"
 ```
 
 安装脚本不会修改 Shell 启动文件；如果你手动添加了提示输出的 `PATH` 配置，请自行删除那一行。使用自定义 `--prefix` 安装时，删除对应目录中的二进制。
@@ -726,17 +725,17 @@ macOS 上，FoxEditor 可能仍在登录钥匙串里保存 Agent 的 Token；移
 macOS，Homebrew：
 
 ```bash
-foxeditor-agent service uninstall
-foxeditor-agent service status
-brew uninstall foxterm/tap/foxeditor-agent
+foxeditor service uninstall
+foxeditor service status
+brew uninstall foxterm/tap/foxeditor
 rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # 可选：同时删除 Token、语言服务器和日志
 ```
 
 Linux，Homebrew：
 
 ```bash
-foxeditor-agent service uninstall   # 自动请求 sudo
-brew uninstall foxterm/tap/foxeditor-agent
+foxeditor service uninstall   # 自动请求 sudo
+brew uninstall foxterm/tap/foxeditor
 rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # 可选
 ```
 
@@ -745,34 +744,34 @@ rm -rf "${FOXEDITOR_HOME:-$HOME/.foxeditor}"   # 可选
 标准的一行安装/升级命令：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash
 
 # 同时安装并启动系统服务
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --service
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --service
 ```
 
 在源码目录中也可以直接执行：
 
 ```bash
 scripts/install.sh --help
-# 存在 dist/foxeditor-agent-<platform> 时自动使用；--release 强制使用最新 Release
+# 存在 dist/foxeditor-<platform> 时自动使用；--release 强制使用最新 Release
 scripts/install.sh
 scripts/install.sh --from-source --service
-scripts/install.sh --binary ./dist/foxeditor-agent-darwin-arm64
+scripts/install.sh --binary ./dist/foxeditor-darwin-arm64
 ```
 
 通过 URL 安装预编译二进制，或通过管道进行源码编译（自动克隆仓库）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --binary https://example.com/foxeditor-agent
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --from-source
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --binary https://example.com/foxeditor
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --from-source
 ```
 
 非交互安装与升级：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --lang zh
-curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor-agent/main/scripts/install.sh | bash -s -- --lang en --service
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --lang zh
+curl -fsSL https://raw.githubusercontent.com/foxterm/foxeditor/main/scripts/install.sh | bash -s -- --lang en --service
 FOXEDITOR_LANG=zh ./scripts/install.sh
 ```
 
@@ -787,32 +786,32 @@ FOXEDITOR_LANG=zh ./scripts/install.sh
 
 ### 安装方式选择
 
-- 存在控制终端时，脚本会在语言选择后提示：`1) 预编译二进制`、`2) 源码编译`、`3) 下载最新 Release`；若当前源码目录存在 `dist/foxeditor-agent-<platform>`，直接回车默认使用该预编译二进制，否则默认最新 Release。
-- `--binary <路径|URL>`、`--from-source` 与 `--release` 会跳过安装方式选择。`FOXEDITOR_AGENT_BINARY` 与 `FOXEDITOR_AGENT_RELEASE_URL` 也会隐式指定方式。
-- 无终端且未指定安装方式选项或环境变量时，若在包含 `dist/foxeditor-agent-<platform>` 的源码目录中运行则自动使用该二进制，否则使用最新 Release。
-- 选择预编译二进制时，可输入本地路径或 HTTP(S) URL；若当前源码目录存在 `dist/foxeditor-agent-<platform>` 或 `bin/foxeditor-agent`，会作为默认值。
-- 源码编译在含 `go.mod` 的本地源码目录直接构建；否则克隆 `FOXEDITOR_AGENT_REPO`（可选 `FOXEDITOR_AGENT_SOURCE_REF`）。需要 Go 1.26+，克隆时需要 git。
+- 存在控制终端时，脚本会在语言选择后提示：`1) 预编译二进制`、`2) 源码编译`、`3) 下载最新 Release`；若当前源码目录存在 `dist/foxeditor-<platform>`，直接回车默认使用该预编译二进制，否则默认最新 Release。
+- `--binary <路径|URL>`、`--from-source` 与 `--release` 会跳过安装方式选择。`FOXEDITOR_BINARY` 与 `FOXEDITOR_RELEASE_URL` 也会隐式指定方式。
+- 无终端且未指定安装方式选项或环境变量时，若在包含 `dist/foxeditor-<platform>` 的源码目录中运行则自动使用该二进制，否则使用最新 Release。
+- 选择预编译二进制时，可输入本地路径或 HTTP(S) URL；若当前源码目录存在 `dist/foxeditor-<platform>` 或 `bin/foxeditor`，会作为默认值。
+- 源码编译在含 `go.mod` 的本地源码目录直接构建；否则克隆 `FOXEDITOR_REPO`（可选 `FOXEDITOR_SOURCE_REF`）。需要 Go 1.26+，克隆时需要 git。
 
 选项：`--lang <en|zh>`、`--binary <路径|URL>`、`--prefix <dir>`、`--service`、`--no-service`、`--from-source`、`--release`、`--force`（Release 方式）、`-h/--help`。
 
-环境变量：`FOXEDITOR_LANG`（脚本语言）、`FOXEDITOR_AGENT_PREFIX`、`FOXEDITOR_AGENT_BINARY`、`FOXEDITOR_AGENT_REPO`、`FOXEDITOR_AGENT_SOURCE_REF`、`FOXEDITOR_AGENT_RELEASE_URL`、`FOXEDITOR_AGENT_VERSION`、`FOXEDITOR_AGENT_SHA256`。
+环境变量：`FOXEDITOR_LANG`（脚本语言）、`FOXEDITOR_PREFIX`、`FOXEDITOR_BINARY`、`FOXEDITOR_REPO`、`FOXEDITOR_SOURCE_REF`、`FOXEDITOR_RELEASE_URL`、`FOXEDITOR_VERSION`、`FOXEDITOR_SHA256`。
 
 安装方式明细：
 
-1. 本地 dist 二进制：在包含 `dist/foxeditor-agent-<platform>` 的源码目录中运行时（例如执行 `make dist` 后），非交互运行会自动使用该二进制，交互式安装方式提示也把它作为默认值；传入 `--release` 可强制改用最新 Release。
-2. `--binary <路径|URL>`：安装提供的预编译二进制（始终替换当前版本）。URL 会被下载；gzip tar 归档会被解压并安装其中的根目录 `foxeditor-agent`。可用 `FOXEDITOR_AGENT_SHA256` 校验下载文件。
-3. `--from-source`：本地源码目录含 `go.mod` 时直接构建；否则克隆 `FOXEDITOR_AGENT_REPO`（可选 `FOXEDITOR_AGENT_SOURCE_REF`）。需要 Go 1.26+，克隆需要 git；版本来自 `FOXEDITOR_AGENT_VERSION`（默认 `0.1.0`）。
-4. `FOXEDITOR_AGENT_BINARY`：预编译二进制路径或 URL，在未指定安装方式参数时使用。
-5. Release 下载：设置了 `FOXEDITOR_AGENT_RELEASE_URL` 时使用该地址，否则使用官方 `https://github.com/foxterm/foxeditor-agent/releases/latest/download`。
+1. 本地 dist 二进制：在包含 `dist/foxeditor-<platform>` 的源码目录中运行时（例如执行 `make dist` 后），非交互运行会自动使用该二进制，交互式安装方式提示也把它作为默认值；传入 `--release` 可强制改用最新 Release。
+2. `--binary <路径|URL>`：安装提供的预编译二进制（始终替换当前版本）。URL 会被下载；gzip tar 归档会被解压并安装其中的根目录 `foxeditor`。可用 `FOXEDITOR_SHA256` 校验下载文件。
+3. `--from-source`：本地源码目录含 `go.mod` 时直接构建；否则克隆 `FOXEDITOR_REPO`（可选 `FOXEDITOR_SOURCE_REF`）。需要 Go 1.26+，克隆需要 git；版本来自 `FOXEDITOR_VERSION`（默认 `0.1.0`）。
+4. `FOXEDITOR_BINARY`：预编译二进制路径或 URL，在未指定安装方式参数时使用。
+5. Release 下载：设置了 `FOXEDITOR_RELEASE_URL` 时使用该地址，否则使用官方 `https://github.com/foxterm/foxeditor/releases/latest/download`。
 
 发布目录需要提供：
 
-- `foxeditor-agent-<os>-<arch>.tar.gz`，归档根目录包含 `foxeditor-agent`；
-- `foxeditor-agent-<os>-<arch>.tar.gz.sha256`（可选但推荐）；
+- `foxeditor-<os>-<arch>.tar.gz`，归档根目录包含 `foxeditor`；
+- `foxeditor-<os>-<arch>.tar.gz.sha256`（可选但推荐）；
 - `VERSION`（用于在已安装版本就是最新版时跳过下载）；
 - Release 工作流还会额外发布 `SHA256SUMS` 便于统一校验。
 
-归档校验：设置了 `FOXEDITOR_AGENT_SHA256` 时优先使用；否则下载同名 `.sha256`，用 `sha256sum` 或 `shasum` 校验。两者都不可用时脚本会警告并继续。
+归档校验：设置了 `FOXEDITOR_SHA256` 时优先使用；否则下载同名 `.sha256`，用 `sha256sum` 或 `shasum` 校验。两者都不可用时脚本会警告并继续。
 
 自动升级行为：
 
@@ -824,12 +823,12 @@ FOXEDITOR_LANG=zh ./scripts/install.sh
 - 如果 launchd/systemd 服务正在运行，升级后会自动重启。Linux 上如果重启需要交互式输入密码，脚本会跳过并打印手动执行的 `sudo systemctl restart` 命令。带 `--service` 时会无条件安装/重启服务。
 - `agent.json`、已安装的语言服务器和其他用户数据永远不会被删除。
 
-全新安装会运行 `token` 并显示连接信息。如果 `agent.json` 已存在，脚本会保留配置并提示其路径。Linux 上非 root 使用 `--service` 会自动调用 `sudo`。如需使用 fork 或镜像，Release 方式可设置 `FOXEDITOR_AGENT_RELEASE_URL`，源码构建可设置 `FOXEDITOR_AGENT_REPO`。
+全新安装会运行 `token` 并显示连接信息。如果 `agent.json` 已存在，脚本会保留配置并提示其路径。Linux 上非 root 使用 `--service` 会自动调用 `sudo`。如需使用 fork 或镜像，Release 方式可设置 `FOXEDITOR_RELEASE_URL`，源码构建可设置 `FOXEDITOR_REPO`。
 
 ## 构建与测试
 
 ```bash
-make build          # 当前平台 → bin/foxeditor-agent
+make build          # 当前平台 → bin/foxeditor
 make cross          # 四个平台 → dist/
 make dist           # 交叉编译 + 发布归档 + .sha256 + VERSION + SHA256SUMS
 make test           # go test ./...
@@ -846,13 +845,13 @@ make install        # 构建并安装到 PREFIX（默认 ~/.foxeditor/bin）
 `make cross` 生成：
 
 ```text
-dist/foxeditor-agent-darwin-arm64
-dist/foxeditor-agent-darwin-amd64
-dist/foxeditor-agent-linux-amd64
-dist/foxeditor-agent-linux-arm64
+dist/foxeditor-darwin-arm64
+dist/foxeditor-darwin-amd64
+dist/foxeditor-linux-amd64
+dist/foxeditor-linux-arm64
 ```
 
-`make dist` 还会为每个目标生成 `foxeditor-agent-<os>-<arch>.tar.gz`、对应的 `.sha256`、`VERSION`、`SHA256SUMS` 与 Homebrew Formula `foxeditor-agent.rb`。已有 `dist/SHA256SUMS` 时，可用 `make homebrew-formula` 重新生成 Formula。可以设置 `VERSION`、`COMMIT`、`BUILD_DATE` 覆盖嵌入元数据。所有构建均使用 `CGO_ENABLED=0`；Go 版本与依赖固定在 `go.mod`/`go.sum`。
+`make dist` 还会为每个目标生成 `foxeditor-<os>-<arch>.tar.gz`、对应的 `.sha256`、`VERSION`、`SHA256SUMS` 与 Homebrew Formula `foxeditor.rb`。已有 `dist/SHA256SUMS` 时，可用 `make homebrew-formula` 重新生成 Formula。可以设置 `VERSION`、`COMMIT`、`BUILD_DATE` 覆盖嵌入元数据。所有构建均使用 `CGO_ENABLED=0`；Go 版本与依赖固定在 `go.mod`/`go.sum`。
 
 ### CI 与发布
 
@@ -867,15 +866,15 @@ Release 任务会把生成的 Homebrew Formula 上传为 Release 资产；Tap �
 
 ### Homebrew Tap
 
-Tap 位于 `foxterm/homebrew-tap`。它自己的 `.github/workflows/sync-formula.yml` 会从本仓库的最新 Release 下载 `foxeditor-agent.rb`，提交为 `Formula/foxeditor-agent.rb` 并推送更新。该工作流每 6 小时运行一次，也支持手动触发。Release 后可立即执行：
+Tap 位于 `foxterm/homebrew-tap`。它自己的 `.github/workflows/sync-formula.yml` 会从本仓库的最新 Release 下载 `foxeditor.rb`，提交为 `Formula/foxeditor.rb` 并推送更新。该工作流每 6 小时运行一次，也支持手动触发。Release 后可立即执行：
 
 ```bash
 gh workflow run sync-formula.yml -R foxterm/homebrew-tap
 ```
 
-不需要跨仓库 Token 或 Secret：Tap 工作流只使用自己仓库的 `GITHUB_TOKEN`，并且只读取本仓库的公开 Release 资产。前提是本仓库 Release 上传了生成的 `foxeditor-agent.rb` 资产，`make dist` 与 Release 任务已经会这样做。
+不需要跨仓库 Token 或 Secret：Tap 工作流只使用自己仓库的 `GITHUB_TOKEN`，并且只读取本仓库的公开 Release 资产。前提是本仓库 Release 上传了生成的 `foxeditor.rb` 资产，`make dist` 与 Release 任务已经会这样做。
 
-生成的 Formula 覆盖四个 Release 归档（`darwin-arm64`、`darwin-amd64`、`linux-arm64`、`linux-amd64`）及其 SHA-256 校验和。Homebrew 6 及以上要求第三方 Tap 显式信任，用户应执行 `brew install foxterm/tap/foxeditor-agent`，或依次执行 `brew tap foxterm/tap`、`brew trust --formula foxterm/tap/foxeditor-agent`、`brew install foxeditor-agent`。
+生成的 Formula 覆盖四个 Release 归档（`darwin-arm64`、`darwin-amd64`、`linux-arm64`、`linux-amd64`）及其 SHA-256 校验和。Homebrew 6 及以上要求第三方 Tap 显式信任，用户应执行 `brew install foxterm/tap/foxeditor`，或依次执行 `brew tap foxterm/tap`、`brew trust --formula foxterm/tap/foxeditor`、`brew install foxeditor`。
 
 GitHub Actions 工作流当前会跳过测试；打 Tag 前请在本地运行 `make check` 与 `make test-race`。`bash -n scripts/install.sh` 与 `bash -n scripts/render-homebrew-formula.sh` 也是快速的本地检查。
 
@@ -903,7 +902,7 @@ Tag 去掉前导 `v` 后嵌入为二进制版本。一行安装脚本使用最�
 ## 项目结构
 
 ```text
-foxeditor-agent/
+foxeditor/
 ├── .github/workflows/ci.yml        # 交叉编译与构建产物上传
 ├── .github/workflows/release.yml   # Tag 触发的 Release 构建与发布
 ├── LICENSE
@@ -960,15 +959,15 @@ foxeditor-agent/
 
 ## 故障排查
 
-- **某语言返回 `server_not_found`**：运行 `foxeditor-agent doctor`，再执行 `foxeditor-agent lsp install <language>`。用 `lsp list` 确认来源为 `source=managed` 或 `source=path`。
+- **某语言返回 `server_not_found`**：运行 `foxeditor doctor`，再执行 `foxeditor lsp install <language>`。用 `lsp list` 确认来源为 `source=managed` 或 `source=path`。
 - **作为服务启动后找不到 Go、Node 等工具**：先用 `doctor` 检查登录 Shell PATH。nvm、Homebrew、asdf、mise 等通常写在交互式启动文件中，Agent 通过 `-ilc` 加载；查询失败时查看 `Shell error` 字段。
 - **语言服务器用错二进制**：用户 `lsp` 覆盖优先；查看启动结果里的 `source`。修改或删除覆盖，或提供明确的 `args`。
 - **鉴权循环 / 被限流**：连续 5 次失败会锁定对端 IP 60 秒，期间新的 QUIC 连接会被拒绝。限流使用 QUIC 对端 IP，不读取代理头。
 - **端口已被占用**：可能已有另一个 Agent 实例监听 58920。停止它，或使用 `--port` 启动并通过 App 更新本机端口。
 - **旧 `agent.json` 仍包含 LAN/FS/task 字段**：这些字段会被忽略，并在下一次显式保存时移除；监听仍只使用回环地址。
 - **macOS 服务启动失败**：不要加 `sudo`，确认已登录图形会话，并查看 `~/.foxeditor/logs/agent.err.log`。
-- **Linux 服务启动失败**：运行 `sudo journalctl -u foxeditor-agent -n 100 --no-pager`，确认单元中的二进制路径仍然存在且调用用户有权限访问。
-- **`sudo foxeditor-agent` 提示 command not found**：`sudo` 会重置 `PATH`。请直接运行 `foxeditor-agent service install`（程序会以绝对路径自动通过 sudo 重新执行），或执行 `sudo "$(command -v foxeditor-agent)" service install`。
+- **Linux 服务启动失败**：运行 `sudo journalctl -u foxeditor -n 100 --no-pager`，确认单元中的二进制路径仍然存在且调用用户有权限访问。
+- **`sudo foxeditor` 提示 command not found**：`sudo` 会重置 `PATH`。请直接运行 `foxeditor service install`（程序会以绝对路径自动通过 sudo 重新执行），或执行 `sudo "$(command -v foxeditor)" service install`。
 - **Linux arm64 上的 clangd**：官方 Linux 归档目前只有 x86_64。请用系统包管理器安装 `clangd`，`lsp install cpp` 会检测并包装可用二进制。macOS arm64 直接使用官方通用归档。
 - **运行中执行了 `token --rotate`**：Agent 会从 `agent.json` 重新加载新 Token，并用旧 Token 认证的会话会被关闭。现有客户端 Session 会收到 `OnClosed`（不会用失效 Token 自动重连）；请用新 Token 创建新的 Session。
 

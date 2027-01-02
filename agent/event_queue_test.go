@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 // TestEventQueueReusesCapacity verifies that the common immediate push/pop case

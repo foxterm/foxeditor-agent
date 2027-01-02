@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/shellenv"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/shellenv"
 )
 
 // ToolInfo describes a development toolchain detected by doctor.

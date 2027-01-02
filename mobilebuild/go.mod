@@ -1,11 +1,11 @@
-module github.com/foxterm/foxeditor-agent/mobilebuild
+module github.com/foxterm/foxeditor/mobilebuild
 
 go 1.26.0
 
 tool golang.org/x/mobile/cmd/gobind
 
 require (
-	github.com/foxterm/foxeditor-agent v0.0.0
+	github.com/foxterm/foxeditor v0.0.0
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
 )
 
@@ -21,4 +21,4 @@ require (
 	golang.org/x/tools v0.54.0 // indirect
 )
 
-replace github.com/foxterm/foxeditor-agent => ..
+replace github.com/foxterm/foxeditor => ..

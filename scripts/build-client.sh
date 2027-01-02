@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the FoxEditor Agent Go Mobile client framework for macOS and iOS.
+# Build the FoxEditorAgent Go Mobile client framework for macOS and iOS.
 #
 # Defaults:
 #   output:  dist/FoxEditorAgent.xcframework
@@ -31,7 +31,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MOBILE_DIR="$REPO_ROOT/mobilebuild"
-MODULE="github.com/foxterm/foxeditor-agent/agent"
+MODULE="github.com/foxterm/foxeditor/agent"
 GO_BIN="${GO:-go}"
 TARGETS="${FOXEDITOR_CLIENT_TARGETS:-ios,iossimulator,macos}"
 OUTPUT="${FOXEDITOR_CLIENT_OUTPUT:-$REPO_ROOT/dist/FoxEditorAgent.xcframework}"

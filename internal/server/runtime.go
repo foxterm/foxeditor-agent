@@ -5,7 +5,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 type processUsage struct {

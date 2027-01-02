@@ -3,7 +3,7 @@ package agent
 import (
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 // RuntimeInfo is a snapshot of the Agent process's memory, CPU and child

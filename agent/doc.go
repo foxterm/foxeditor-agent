@@ -1,4 +1,4 @@
-// Package agent provides a portable Go client for the local FoxEditor Agent
+// Package agent provides a portable Go client for the local FoxEditor
 // companion.
 //
 // The package is designed to be bound with gomobile for macOS and iOS. It

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 // TestDecodeTypedResponseMsgp verifies typed msgp response decoding and

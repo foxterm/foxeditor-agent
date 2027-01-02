@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/transport"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/transport"
 )
 
 type reconnectTestHandler struct {

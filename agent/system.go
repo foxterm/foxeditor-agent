@@ -3,7 +3,7 @@ package agent
 import (
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 // hostInfoFromProtocol converts typed host metadata into the public HostInfo

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/tlsidentity"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/tlsidentity"
 )
 
 func testListener(t *testing.T, token string) (*Listener, *tlsidentity.Identity) {

@@ -11,11 +11,11 @@ import (
 
 	"github.com/tinylib/msgp/msgp"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/lsp"
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/shellenv"
-	"github.com/foxterm/foxeditor-agent/internal/terminal"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/lsp"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/shellenv"
+	"github.com/foxterm/foxeditor/internal/terminal"
 )
 
 // decodePayload decodes a typed msgp envelope payload into dest.

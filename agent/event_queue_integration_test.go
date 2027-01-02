@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 // reentrantFloodHandler blocks the dispatcher on the first terminal output and

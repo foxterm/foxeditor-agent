@@ -1,4 +1,4 @@
-// Package service installs foxeditor-agent as a macOS LaunchAgent or Linux
+// Package service installs foxeditor as a macOS LaunchAgent or Linux
 // systemd system service, and provides uninstall and status queries.
 //
 // The macOS service is always installed under the current desktop user's
@@ -22,24 +22,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/shellenv"
+	"github.com/foxterm/foxeditor/internal/shellenv"
 )
 
 // Service identity and installation path constants.
 const (
 	// LaunchdLabel is the LaunchAgent Label and the base name of the plist file.
-	LaunchdLabel = "app.foxterm.foxeditor.agent"
+	LaunchdLabel = "app.foxterm.foxeditor"
 	// LaunchdPlistRel is the plist path relative to the user's home directory.
-	LaunchdPlistRel = "Library/LaunchAgents/app.foxterm.foxeditor.agent.plist"
-	// legacyLaunchdLabel and legacyLaunchdPlistRel identify the pre-release
-	// label that was replaced by LaunchdLabel. Install/uninstall remove the
-	// legacy job so an upgraded machine cannot end up with two agents.
-	legacyLaunchdLabel    = "app.foxterm.agent"
-	legacyLaunchdPlistRel = "Library/LaunchAgents/app.foxterm.agent.plist"
+	LaunchdPlistRel = "Library/LaunchAgents/app.foxterm.foxeditor.plist"
 	// SystemdUnitPath is the Linux system service file path.
-	SystemdUnitPath = "/etc/systemd/system/foxeditor-agent.service"
+	SystemdUnitPath = "/etc/systemd/system/foxeditor.service"
 	// SystemdUnitName is the unit name used by systemctl.
-	SystemdUnitName = "foxeditor-agent.service"
+	SystemdUnitName = "foxeditor.service"
 )
 
 // Status describes whether the service is installed and running.
@@ -144,8 +139,8 @@ func StableExecutablePath(executable string) string {
 	return resolved
 }
 
-// homebrewOptPath maps <prefix>/Cellar/foxeditor-agent/<version>/<rest> to the
-// stable <prefix>/opt/foxeditor-agent/<rest> symlink when it resolves to the
+// homebrewOptPath maps <prefix>/Cellar/foxeditor/<version>/<rest> to the
+// stable <prefix>/opt/foxeditor/<rest> symlink when it resolves to the
 // same file.
 func homebrewOptPath(resolved string) (string, bool) {
 	if !filepath.IsAbs(resolved) {
@@ -153,7 +148,7 @@ func homebrewOptPath(resolved string) (string, bool) {
 	}
 	parts := strings.Split(filepath.ToSlash(resolved), "/")
 	for i := 0; i+3 < len(parts); i++ {
-		if parts[i] != "Cellar" || parts[i+1] != "foxeditor-agent" {
+		if parts[i] != "Cellar" || parts[i+1] != "foxeditor" {
 			continue
 		}
 		rest := parts[i+3:]
@@ -161,7 +156,7 @@ func homebrewOptPath(resolved string) (string, bool) {
 			continue
 		}
 		candidateParts := append([]string{}, parts[:i]...)
-		candidateParts = append(candidateParts, "opt", "foxeditor-agent")
+		candidateParts = append(candidateParts, "opt", "foxeditor")
 		candidateParts = append(candidateParts, rest...)
 		candidate := filepath.FromSlash(strings.Join(candidateParts, "/"))
 		candidateResolved, err := filepath.EvalSymlinks(candidate)
@@ -194,7 +189,7 @@ func (m *Manager) Restart() (string, error) {
 		return "", err
 	}
 	if !status.Installed {
-		return "", errors.New("service is not installed; run `foxeditor-agent service install` first")
+		return "", errors.New("service is not installed; run `foxeditor service install` first")
 	}
 	return m.Install()
 }
@@ -257,10 +252,6 @@ func (m *Manager) installLaunchd() (string, error) {
 	}
 
 	domain := m.launchdDomain()
-	// Retire the legacy label before loading the new agent.
-	if err := m.removeLegacyLaunchd(launchctl, domain); err != nil {
-		return plistPath, err
-	}
 	// A bootout failure usually means the service was not loaded before; ignore
 	// it and continue with bootstrap.
 	_, _ = runServiceCommand(launchctl, "bootout", domain+"/"+LaunchdLabel)
@@ -284,25 +275,9 @@ func (m *Manager) uninstallLaunchd() error {
 	plistPath := m.launchdPlistPath()
 	if launchctl, err := exec.LookPath("launchctl"); err == nil {
 		_, _ = runServiceCommand(launchctl, "bootout", m.launchdDomain()+"/"+LaunchdLabel)
-		_, _ = runServiceCommand(launchctl, "bootout", m.launchdDomain()+"/"+legacyLaunchdLabel)
 	}
 	if err := os.Remove(plistPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("failed to remove LaunchAgent plist: %w", err)
-	}
-	legacyPath := filepath.Join(m.Home, filepath.FromSlash(legacyLaunchdPlistRel))
-	if err := os.Remove(legacyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("failed to remove legacy LaunchAgent plist: %w", err)
-	}
-	return nil
-}
-
-// removeLegacyLaunchd unloads the pre-release label and deletes its plist.
-// Failures to bootout are ignored because the old job may never have been loaded.
-func (m *Manager) removeLegacyLaunchd(launchctl, domain string) error {
-	_, _ = runServiceCommand(launchctl, "bootout", domain+"/"+legacyLaunchdLabel)
-	legacyPath := filepath.Join(m.Home, filepath.FromSlash(legacyLaunchdPlistRel))
-	if err := os.Remove(legacyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("failed to remove legacy LaunchAgent plist: %w", err)
 	}
 	return nil
 }
@@ -472,8 +447,8 @@ func (m *Manager) statusSystemd() Status {
 func buildSystemdUnit(executable, home, username, group string) string {
 	var b strings.Builder
 	b.WriteString("[Unit]\n")
-	b.WriteString("Description=FoxEditor Local Agent\n")
-	b.WriteString("Documentation=https://github.com/foxterm/foxeditor-agent\n")
+	b.WriteString("Description=FoxEditor Local Service\n")
+	b.WriteString("Documentation=https://github.com/foxterm/foxeditor\n")
 	b.WriteString("After=network-online.target\n")
 	b.WriteString("Wants=network-online.target\n\n")
 	b.WriteString("[Service]\n")

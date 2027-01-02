@@ -1,4 +1,4 @@
-// Package server implements the FoxEditor Agent QUIC service. The transport
+// Package server implements the FoxEditor QUIC service. The transport
 // package owns TLS, token authentication, and streams; this package owns
 // connection resources, event routing, and the channel handlers.
 package server
@@ -21,12 +21,12 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/tinylib/msgp/msgp"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/lsp"
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/terminal"
-	"github.com/foxterm/foxeditor-agent/internal/tlsidentity"
-	"github.com/foxterm/foxeditor-agent/internal/transport"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/lsp"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/terminal"
+	"github.com/foxterm/foxeditor/internal/tlsidentity"
+	"github.com/foxterm/foxeditor/internal/transport"
 )
 
 var errSessionBound = errors.New("session already bound to another stream")
@@ -46,7 +46,7 @@ type Options struct {
 	ConfigStore *config.Store
 }
 
-// Server is the FoxEditor Agent QUIC service.
+// Server is the FoxEditor QUIC service.
 type Server struct {
 	cfg         *config.Config
 	version     string
@@ -188,7 +188,7 @@ func (s *Server) Start(ctx context.Context) error {
 		s.Stop()
 	}()
 
-	s.logger.Printf("foxeditor-agent %s local QUIC: %s", s.version, localListener.Addr())
+	s.logger.Printf("foxeditor %s local QUIC: %s", s.version, localListener.Addr())
 	return nil
 }
 

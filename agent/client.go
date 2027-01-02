@@ -12,9 +12,9 @@ import (
 
 	"github.com/quic-go/quic-go"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/transport"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/transport"
 )
 
 const (
@@ -23,7 +23,7 @@ const (
 	defaultConnectTimeoutMilliseconds = 10000
 )
 
-// Client is the entry point for FoxEditor Agent connections.
+// Client is the entry point for FoxEditor connections.
 //
 // A Client holds the access token and connection preferences. It performs no
 // network I/O when created, is safe for concurrent use, and may open multiple

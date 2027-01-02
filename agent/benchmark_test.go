@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/server"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/server"
 )
 
 // benchmarkSession starts an in-process agent and returns an authenticated

@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/foxterm/foxeditor-agent/internal/protocol"
+import "github.com/foxterm/foxeditor/internal/protocol"
 
 // buildEvent converts an event envelope into the public Event type.
 //

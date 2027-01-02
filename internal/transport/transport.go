@@ -1,5 +1,5 @@
 // Package transport implements the authenticated QUIC transport used by the
-// FoxEditor Agent. It owns QUIC setup, TLS configuration, stream framing, and
+// FoxEditor. It owns QUIC setup, TLS configuration, stream framing, and
 // the token challenge-response handshake. Channel dispatch lives above it.
 package transport
 
@@ -22,8 +22,8 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/tinylib/msgp/msgp"
 
-	"github.com/foxterm/foxeditor-agent/internal/auth"
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/auth"
+	"github.com/foxterm/foxeditor/internal/protocol"
 )
 
 const (

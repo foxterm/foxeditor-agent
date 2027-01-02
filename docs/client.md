@@ -3,7 +3,7 @@
 **English** | [简体中文](client.zh-CN.md) | [Project README](../README.md)
 
 The repository includes a Go client SDK at
-`github.com/foxterm/foxeditor-agent/agent`. The package is written for
+`github.com/foxterm/foxeditor/agent`. The package is written for
 [Go Mobile](https://pkg.go.dev/golang.org/x/mobile) and is bound with
 `gomobile bind` into a single XCFramework for iOS, iOS Simulator and macOS.
 
@@ -143,20 +143,20 @@ In a consuming `Package.swift`, add the local package and product:
 
 ```swift
 dependencies: [
-    .package(path: "../github/foxeditor-agent"),
+    .package(path: "../github/foxeditor"),
 ],
 targets: [
     .target(
         name: "YourTarget",
         dependencies: [
-            .product(name: "FoxEditorAgent", package: "foxeditor-agent"),
+            .product(name: "FoxEditorAgent", package: "foxeditor"),
         ]
     ),
 ]
 ```
 
 Adjust the relative path for the consuming checkout, or reference this
-repository as a Git dependency. The package identity is `foxeditor-agent` (the
+repository as a Git dependency. The package identity is `foxeditor` (the
 repository directory name) and the product is `FoxEditorAgent`. Then use
 `import FoxEditorAgent` as usual.
 

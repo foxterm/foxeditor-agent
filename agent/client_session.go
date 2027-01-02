@@ -13,8 +13,8 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/tinylib/msgp/msgp"
 
-	"github.com/foxterm/foxeditor-agent/internal/protocol"
-	"github.com/foxterm/foxeditor-agent/internal/transport"
+	"github.com/foxterm/foxeditor/internal/protocol"
+	"github.com/foxterm/foxeditor/internal/transport"
 )
 
 // This file intentionally sorts before the other files containing Session

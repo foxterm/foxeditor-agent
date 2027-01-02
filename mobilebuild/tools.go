@@ -5,6 +5,6 @@
 package mobilebuild
 
 import (
-	_ "github.com/foxterm/foxeditor-agent/agent"
+	_ "github.com/foxterm/foxeditor/agent"
 	_ "golang.org/x/mobile/cmd/gobind"
 )

@@ -10,7 +10,7 @@ import (
 // tasks never read or modify the real user environment.
 func TestMain(m *testing.M) {
 	originalPath := os.Getenv("PATH")
-	tempHome, err := os.MkdirTemp("", "foxeditor-agent-client-home-*")
+	tempHome, err := os.MkdirTemp("", "foxeditor-client-home-*")
 	if err != nil {
 		panic(err)
 	}

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
+	"github.com/foxterm/foxeditor/internal/config"
 )
 
 // TestRegistryCoversRequiredLanguages verifies that the built-in registry covers every language required by the requirements.

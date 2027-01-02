@@ -24,8 +24,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/foxterm/foxeditor-agent/internal/config"
-	"github.com/foxterm/foxeditor-agent/internal/shellenv"
+	"github.com/foxterm/foxeditor/internal/config"
+	"github.com/foxterm/foxeditor/internal/shellenv"
 )
 
 // The following limits prevent a misbehaving server or client from consuming
@@ -244,7 +244,7 @@ func (r *Resolver) Resolve(ctx context.Context, language string) (Resolved, erro
 
 	if def.ManagedOnly {
 		return Resolved{}, newLSPError(CodeServerNotFound,
-			"No %s language server installed. Run `foxeditor-agent lsp install %s` (PATH lookup is disabled for this server)",
+			"No %s language server installed. Run `foxeditor lsp install %s` (PATH lookup is disabled for this server)",
 			def.Name, def.ID)
 	}
 
@@ -261,7 +261,7 @@ func (r *Resolver) Resolve(ctx context.Context, language string) (Resolved, erro
 		}, nil
 	}
 	return Resolved{}, newLSPError(CodeServerNotFound,
-		"No %s language server (%s) found. Run `foxeditor-agent lsp install %s` or check the login shell PATH",
+		"No %s language server (%s) found. Run `foxeditor lsp install %s` or check the login shell PATH",
 		def.Name, def.Binary, def.ID)
 }
 
